@@ -1,9 +1,7 @@
-import { Request, Response } from "express";
+import { NextFunction, Request, Response } from "express";
+import { AppError } from "../errors/AppError";
 
-export const notFound = (_req: Request, res: Response) => {
-  res.status(404).json({
-    success: false,
-    message: "API route not found",
-    code: "NOT_FOUND",
-  });
+/** Unknown routes go through the central error handler like every other error. */
+export const notFound = (_req: Request, _res: Response, next: NextFunction) => {
+  next(AppError.notFound("API route not found"));
 };

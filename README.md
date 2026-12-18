@@ -37,6 +37,29 @@ and the AI assistant are built in later phases.
   body size limits, `Cache-Control: no-store` on private routes, bcrypt password hashing,
   timing-safe login, and no secrets or request bodies in logs.
 
+## Key Features (Phase 3: catalog)
+
+- **Stores:** admins create stores, assign/unassign an active Store Manager (one store per
+  manager) and activate or deactivate stores. A manager can only read and edit the
+  presentational details of their own store; the store is always resolved from the session,
+  never from an ID sent by the browser.
+- **Categories:** admin-only CRUD with unique, auto-generated slugs. A category that still has
+  products cannot be deleted (`409 CATEGORY_IN_USE`); deactivate it instead.
+- **Products:** managers create, edit and delete products of their own store only. `store`,
+  `createdBy`, `slug`, `finalPrice` and `discountPercent` are never accepted from the client;
+  the final price and discount percentage are computed and stored by the server.
+- **Catalog queries:** search (name and description, regex-escaped), category (slug or ID),
+  store, price range on the final price, availability, discounted, featured, sorting
+  (`newest`, `price_asc`, `price_desc`, `name_asc`, `name_desc`, `discount_desc`) and
+  pagination (`page`, `limit` up to 50) with `meta`. Public listings only show active products
+  from active stores and categories.
+- **Image upload (Cloudinary):** server-side only. Requires an admin or manager session (a
+  manager needs an active store), one file of at most 5 MB, JPEG/PNG/WebP/AVIF checked by MIME
+  type and by the file's own bytes, and a separate rate limit. Images that are removed from a
+  product, or belong to a deleted product, are deleted from Cloudinary when no other product
+  still uses them. Without Cloudinary credentials the endpoint answers
+  `503 UPLOADS_NOT_CONFIGURED` and nothing is faked.
+
 ## Getting Started
 
 ```bash
@@ -49,6 +72,14 @@ Create the administrator account (reads `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASS
 
 ```bash
 npm run seed:admin
+```
+
+Optionally load a demo catalog (6 categories, 3 stores with Store Managers, 23 products).
+It refuses to run in production and is safe to re-run. The managers sign in as
+`manager.<store>@example.com` with `DEMO_MANAGER_PASSWORD`:
+
+```bash
+DEMO_MANAGER_PASSWORD="choose-a-strong-password" npm run seed:demo
 ```
 
 ## Scripts
@@ -64,6 +95,7 @@ npm run seed:admin
 | `npm test`                | Unit + integration tests (in-memory MongoDB)                        |
 | `npm run test:atlas`      | Integration tests against the Atlas cluster in `.env` (isolated DB) |
 | `npm run seed:admin`      | Create the admin account                                            |
+| `npm run seed:demo`       | Load the demo catalog (never in production)                         |
 | `npm run db:sync-indexes` | Build/sync all declared MongoDB indexes                             |
 
 ## API (v1)
@@ -90,6 +122,44 @@ All responses use `{ success, message, data?, meta? }`. Errors use
 | GET    | `/api/v1/manager`              | Store Manager  | Manager route group (assigned store)       |
 | GET    | `/api/v1/customer`             | Customer       | Customer route group (access scope)        |
 
+### Catalog (Phase 3)
+
+Public catalog responses are cacheable for 30 seconds; everything else is `no-store`.
+
+| Method | Path                                       | Access        | Description                                   |
+| ------ | ------------------------------------------ | ------------- | --------------------------------------------- |
+| GET    | `/api/v1/products`                         | Public        | Search, filter, sort and paginate products    |
+| GET    | `/api/v1/products/featured`                | Public        | Featured products (`limit` 1-24)              |
+| GET    | `/api/v1/products/offers`                  | Public        | Discounted products, biggest discount first   |
+| GET    | `/api/v1/products/:id`                     | Public        | Product details                               |
+| GET    | `/api/v1/categories`                       | Public        | Active categories with product counts         |
+| GET    | `/api/v1/categories/:idOrSlug`             | Public        | One active category                           |
+| GET    | `/api/v1/stores`                           | Public        | Active stores                                 |
+| GET    | `/api/v1/stores/:id`                       | Public        | One active store                              |
+| GET    | `/api/v1/stores/:id/products`              | Public        | Products of one store (same filters)          |
+| GET    | `/api/v1/admin/stores`                     | Admin         | All stores with manager, filters and paging   |
+| POST   | `/api/v1/admin/stores`                     | Admin         | Create a store, optionally assign a manager   |
+| GET    | `/api/v1/admin/stores/assignable-managers` | Admin         | Active managers without a store               |
+| GET    | `/api/v1/admin/stores/:id`                 | Admin         | One store                                     |
+| PATCH  | `/api/v1/admin/stores/:id`                 | Admin         | Edit, (un)assign manager, activate/deactivate |
+| GET    | `/api/v1/admin/categories`                 | Admin         | All categories                                |
+| POST   | `/api/v1/admin/categories`                 | Admin         | Create a category                             |
+| GET    | `/api/v1/admin/categories/:id`             | Admin         | One category                                  |
+| PATCH  | `/api/v1/admin/categories/:id`             | Admin         | Edit a category                               |
+| DELETE | `/api/v1/admin/categories/:id`             | Admin         | Delete an unused category                     |
+| GET    | `/api/v1/manager/store`                    | Store Manager | Own store                                     |
+| PATCH  | `/api/v1/manager/store`                    | Store Manager | Edit own store details                        |
+| GET    | `/api/v1/manager/products`                 | Store Manager | Own store's products (incl. inactive)         |
+| POST   | `/api/v1/manager/products`                 | Store Manager | Create a product in own store                 |
+| GET    | `/api/v1/manager/products/:id`             | Store Manager | One own product                               |
+| PATCH  | `/api/v1/manager/products/:id`             | Store Manager | Edit an own product                           |
+| DELETE | `/api/v1/manager/products/:id`             | Store Manager | Delete an own product (and its images)        |
+| POST   | `/api/v1/uploads/image`                    | Admin/Manager | Upload one image (`multipart`, field `image`) |
+
+Product list query: `search`, `category`, `store`, `minPrice`, `maxPrice`,
+`availability` (`in_stock`, `low_stock`, `out_of_stock`, `available`), `inStock`, `discounted`,
+`featured`, `sort`, `page`, `limit`.
+
 ## Data Model
 
 `User`, `Session`, `Store`, `Category`, `Product`, `Cart`, `Order`, `Payment` (see
@@ -110,6 +180,8 @@ cart per user, order number and payment transaction ID. Sessions expire automati
 - Google OAuth: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - Email: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`
 - Cloudinary: `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`
+  (uploads return 503 until all three are set)
+- Demo seed (optional, local only): `DEMO_MANAGER_PASSWORD`
 - SSLCommerz: `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_IS_LIVE`,
   `SSLCOMMERZ_SUCCESS_URL`, `SSLCOMMERZ_FAIL_URL`, `SSLCOMMERZ_CANCEL_URL`, `SSLCOMMERZ_IPN_URL`
 - Gemini: `GEMINI_API_KEY`, `GEMINI_MODEL`
@@ -117,9 +189,10 @@ cart per user, order number and payment transaction ID. Sessions expire automati
 ## npm Packages
 
 Runtime: `express`, `mongoose`, `zod`, `jsonwebtoken`, `bcryptjs`, `google-auth-library`,
-`cookie-parser`, `cors`, `helmet`, `express-rate-limit`, `morgan`, `nodemailer`, `dotenv`.
+`cookie-parser`, `cors`, `helmet`, `express-rate-limit`, `morgan`, `nodemailer`, `dotenv`,
+`cloudinary`, `multer`.
 Development: `typescript`, `tsx`, `eslint`, `typescript-eslint`, `prettier`, `vitest`,
-`supertest`, `mongodb-memory-server`.
+`supertest`, `mongodb-memory-server`, `@types/multer`.
 
 ## Repository
 

@@ -2,6 +2,9 @@ import { Request, Response, Router } from "express";
 import { authenticate, authorize, requireUser } from "../../middlewares/auth";
 import { sendResponse } from "../../utils/sendResponse";
 import { Store } from "../store/store.model";
+import { adminStoreRouter, managerStoreRouter } from "../store/store.route";
+import { adminCategoryRouter } from "../category/category.route";
+import { managerProductRouter } from "../product/product.route";
 
 /**
  * Role-scoped route groups. Each group is guarded once at the router level, so every route
@@ -16,6 +19,8 @@ adminRouter.get("/", (req: Request, res: Response) => {
     data: { role: requireUser(req).role, scope: "platform" },
   });
 });
+adminRouter.use("/stores", adminStoreRouter);
+adminRouter.use("/categories", adminCategoryRouter);
 
 export const managerRouter = Router();
 managerRouter.use(authenticate, authorize("manager"));
@@ -40,6 +45,8 @@ managerRouter.get("/", async (req: Request, res: Response) => {
     },
   });
 });
+managerRouter.use("/store", managerStoreRouter);
+managerRouter.use("/products", managerProductRouter);
 
 export const customerRouter = Router();
 customerRouter.use(authenticate, authorize("customer"));

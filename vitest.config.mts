@@ -33,6 +33,10 @@ export default defineConfig({
       SMTP_USER: "",
       SMTP_PASS: "",
       MAIL_FROM: "",
+      // Uploads are "not configured" unless a test file opts in (see tests/uploads-cloudinary.test.ts).
+      CLOUDINARY_CLOUD_NAME: "",
+      CLOUDINARY_API_KEY: "",
+      CLOUDINARY_API_SECRET: "",
     },
   },
 });

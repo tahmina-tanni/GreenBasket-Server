@@ -111,6 +111,8 @@ export const errorHandler = (err: unknown, req: Request, res: Response, _next: N
     console.warn(`[warn] ${req.method} ${req.path} -> ${normalized.statusCode} ${normalized.code}`);
   }
 
+  // Errors are never cacheable, even on routes that cache successful responses (catalog).
+  res.set("Cache-Control", "no-store");
   res.status(normalized.statusCode).json({
     success: false,
     message: normalized.message,
