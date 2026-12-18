@@ -1,0 +1,38 @@
+import { defineConfig } from "vitest/config";
+
+/**
+ * Unit + integration tests against an in-memory MongoDB (see tests/setup.ts).
+ * Values here take precedence over .env because dotenv never overrides set variables.
+ */
+export default defineConfig({
+  test: {
+    environment: "node",
+    include: ["tests/**/*.test.ts"],
+    exclude: ["tests/atlas/**", "node_modules/**", "dist/**"],
+    setupFiles: ["tests/setup.ts"],
+    testTimeout: 30_000,
+    hookTimeout: 120_000,
+    env: {
+      NODE_ENV: "test",
+      CLIENT_URL: "http://localhost:3000,http://127.0.0.1:3000",
+      MONGODB_URI: "mongodb://in-memory-server-is-used-in-tests",
+      DNS_SERVERS: "",
+      TRUST_PROXY: "0",
+      JWT_ACCESS_SECRET: "test-access-secret-0123456789-abcdefghijklmnop",
+      JWT_REFRESH_SECRET: "test-refresh-secret-0123456789-abcdefghijklmnop",
+      JWT_ACCESS_EXPIRES_IN: "15m",
+      JWT_REFRESH_EXPIRES_IN: "7d",
+      COOKIE_SECURE: "false",
+      COOKIE_SAME_SITE: "lax",
+      COOKIE_DOMAIN: "",
+      BCRYPT_SALT_ROUNDS: "4",
+      API_RATE_LIMIT_MAX: "100000",
+      AUTH_RATE_LIMIT_MAX: "100000",
+      GOOGLE_CLIENT_ID: "test-client-id.apps.googleusercontent.com",
+      SMTP_HOST: "",
+      SMTP_USER: "",
+      SMTP_PASS: "",
+      MAIL_FROM: "",
+    },
+  },
+});
