@@ -1,0 +1,28 @@
+export const ORDER_STATUSES = [
+  "pending",
+  "confirmed",
+  "processing",
+  "ready_for_delivery",
+  "out_for_delivery",
+  "delivered",
+  "cancelled",
+] as const;
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+export const PAYMENT_METHODS = ["cod", "sslcommerz"] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+/** Assignment: payment status is Paid/Unpaid; failed/cancelled/refunded record gateway outcomes. */
+export const PAYMENT_STATUSES = ["unpaid", "paid", "failed", "cancelled", "refunded"] as const;
+export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
+
+/** Allowed order status transitions, enforced by the order service in later phases. */
+export const ORDER_STATUS_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
+  pending: ["confirmed", "cancelled"],
+  confirmed: ["processing", "cancelled"],
+  processing: ["ready_for_delivery", "cancelled"],
+  ready_for_delivery: ["out_for_delivery"],
+  out_for_delivery: ["delivered"],
+  delivered: [],
+  cancelled: [],
+};
