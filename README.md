@@ -60,6 +60,62 @@ and the AI assistant are built in later phases.
   still uses them. Without Cloudinary credentials the endpoint answers
   `503 UPLOADS_NOT_CONFIGURED` and nothing is faked.
 
+## Payments (COD, SSLCommerz, Stripe Test Mode)
+
+Cash on Delivery and SSLCommerz keep their existing behavior. Stripe is an additional online
+option for local testing when SSLCommerz credentials are unavailable.
+
+- Checkout creates an unpaid `Order` and `Payment` from the authoritative cart. Product prices,
+  discount, delivery charge, and total are always recalculated on the server; no client price is
+  accepted. Stock is reserved at checkout.
+- `POST /api/v1/customer/orders/checkout` with `paymentMethod: "stripe"` creates a Stripe Checkout
+  Session on the server and returns its hosted `gatewayUrl`. The browser redirect is never treated
+  as proof of payment.
+- `GET /api/v1/payments/options` returns availability booleans only (`cod`, `sslcommerz`, `stripe`).
+  No secret, key, or gateway URL is included in the response.
+- `POST /api/v1/payments/stripe/webhook` uses `express.raw()` and verifies the exact raw body with
+  `STRIPE_WEBHOOK_SECRET` before processing. Invalid signatures are rejected with 400.
+- Verified `checkout.session.completed` / `checkout.session.async_payment_succeeded` events mark
+  the payment and order paid and clear the cart. Pending sessions leave the order unpaid.
+  Expired, cancelled, and async-failed sessions mark the payment failed/cancelled, cancel the order,
+  and restore the reserved stock once, even when duplicate events arrive at the same time.
+- Cancelling an order also closes its open Stripe Checkout page. If a payment still arrives for a
+  cancelled order, the order stays cancelled and the payment is refunded in full, once
+  (`refundStatus`: `pending` → `refunded`). A refund that cannot be completed is logged and stored as
+  `refundStatus: "manual_review"`; find these with `{ refundStatus: "manual_review" }` on payments
+  and refund them from the Stripe Dashboard.
+- GreenBasket never receives or stores card details; payment happens on Stripe's hosted Checkout.
+
+### Configure Stripe Test Mode locally
+
+1. Set `STRIPE_SECRET_KEY` to a **test secret key** (`sk_test_...`), `STRIPE_WEBHOOK_SECRET` to
+   the webhook signing secret (`whsec_...`), and `STRIPE_CURRENCY` to `BDT` (default) or `USD`.
+   Live keys are intentionally rejected. Keys stay in `.env` (never `.env.example`, source code,
+   Git, or the client bundle).
+2. For local webhooks, run the Stripe CLI in a separate terminal:
+
+   ```bash
+   stripe listen --forward-to localhost:5000/api/v1/payments/stripe/webhook
+   ```
+
+   Copy the `whsec_...` value printed by the CLI into `STRIPE_WEBHOOK_SECRET`.
+
+3. Instead of the CLI, the Stripe Dashboard can add an endpoint at
+   `https://your-api.example.com/api/v1/payments/stripe/webhook` and subscribe to
+   `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
+   `checkout.session.async_payment_failed`, `checkout.session.expired`, `refund.updated`, and
+   `refund.failed`. The signing secret is shown on the endpoint's detail page.
+4. Complete test payments with Stripe's official test cards
+   (https://docs.stripe.com/testing#cards), for example `4242 4242 4242 4242` with any future
+   expiry and any CVC. Never use a real card.
+
+To test against an isolated database, run `npm run dev:stripe-test` instead of `npm run dev`. It uses
+the `greenbasket_stripe_test` database on the same cluster and refuses to start if it is connected to
+any other database name.
+
+If any Stripe variable is missing or invalid, Stripe is hidden from the checkout options and its
+checkout request returns 503 without creating an order.
+
 ## Getting Started
 
 ```bash
@@ -103,24 +159,26 @@ DEMO_MANAGER_PASSWORD="choose-a-strong-password" npm run seed:demo
 All responses use `{ success, message, data?, meta? }`. Errors use
 `{ success: false, message, code, details? }`.
 
-| Method | Path                           | Access         | Description                                |
-| ------ | ------------------------------ | -------------- | ------------------------------------------ |
-| GET    | `/api/v1/health`               | Public         | Service and database status                |
-| POST   | `/api/v1/auth/register`        | Public         | Create a customer or store-manager account |
-| POST   | `/api/v1/auth/login`           | Public         | Sign in; sets session cookies              |
-| POST   | `/api/v1/auth/google`          | Public         | Sign in / sign up with a Google ID token   |
-| POST   | `/api/v1/auth/refresh`         | Refresh cookie | Rotate the refresh token, new access token |
-| POST   | `/api/v1/auth/logout`          | Public         | End the current session and clear cookies  |
-| POST   | `/api/v1/auth/logout-all`      | Signed in      | End every session of the user              |
-| GET    | `/api/v1/auth/me`              | Signed in      | Current user                               |
-| POST   | `/api/v1/auth/forgot-password` | Public         | Email a reset link (needs SMTP)            |
-| POST   | `/api/v1/auth/reset-password`  | Public         | Set a new password with a reset token      |
-| PATCH  | `/api/v1/auth/change-password` | Signed in      | Change password; signs out other devices   |
-| GET    | `/api/v1/users/me`             | Signed in      | Own profile                                |
-| PATCH  | `/api/v1/users/me`             | Signed in      | Update name, photo URL, phone, address     |
-| GET    | `/api/v1/admin`                | Admin          | Admin route group (access scope)           |
-| GET    | `/api/v1/manager`              | Store Manager  | Manager route group (assigned store)       |
-| GET    | `/api/v1/customer`             | Customer       | Customer route group (access scope)        |
+| Method | Path                              | Access         | Description                                |
+| ------ | --------------------------------- | -------------- | ------------------------------------------ |
+| GET    | `/api/v1/health`                  | Public         | Service and database status                |
+| GET    | `/api/v1/payments/options`        | Public         | Available payment methods (booleans only)  |
+| POST   | `/api/v1/payments/stripe/webhook` | Public         | Verified Stripe Test Mode webhook          |
+| POST   | `/api/v1/auth/register`           | Public         | Create a customer or store-manager account |
+| POST   | `/api/v1/auth/login`              | Public         | Sign in; sets session cookies              |
+| POST   | `/api/v1/auth/google`             | Public         | Sign in / sign up with a Google ID token   |
+| POST   | `/api/v1/auth/refresh`            | Refresh cookie | Rotate the refresh token, new access token |
+| POST   | `/api/v1/auth/logout`             | Public         | End the current session and clear cookies  |
+| POST   | `/api/v1/auth/logout-all`         | Signed in      | End every session of the user              |
+| GET    | `/api/v1/auth/me`                 | Signed in      | Current user                               |
+| POST   | `/api/v1/auth/forgot-password`    | Public         | Email a reset link (needs SMTP)            |
+| POST   | `/api/v1/auth/reset-password`     | Public         | Set a new password with a reset token      |
+| PATCH  | `/api/v1/auth/change-password`    | Signed in      | Change password; signs out other devices   |
+| GET    | `/api/v1/users/me`                | Signed in      | Own profile                                |
+| PATCH  | `/api/v1/users/me`                | Signed in      | Update name, photo URL, phone, address     |
+| GET    | `/api/v1/admin`                   | Admin          | Admin route group (access scope)           |
+| GET    | `/api/v1/manager`                 | Store Manager  | Manager route group (assigned store)       |
+| GET    | `/api/v1/customer`                | Customer       | Customer route group (access scope)        |
 
 ### Catalog (Phase 3)
 
@@ -184,13 +242,14 @@ cart per user, order number and payment transaction ID. Sessions expire automati
 - Demo seed (optional, local only): `DEMO_MANAGER_PASSWORD`
 - SSLCommerz: `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_IS_LIVE`,
   `SSLCOMMERZ_SUCCESS_URL`, `SSLCOMMERZ_FAIL_URL`, `SSLCOMMERZ_CANCEL_URL`, `SSLCOMMERZ_IPN_URL`
+- Stripe Test Mode (server only): `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_CURRENCY`
 - Gemini: `GEMINI_API_KEY`, `GEMINI_MODEL`
 
 ## npm Packages
 
 Runtime: `express`, `mongoose`, `zod`, `jsonwebtoken`, `bcryptjs`, `google-auth-library`,
 `cookie-parser`, `cors`, `helmet`, `express-rate-limit`, `morgan`, `nodemailer`, `dotenv`,
-`cloudinary`, `multer`.
+`cloudinary`, `multer`, `stripe`.
 Development: `typescript`, `tsx`, `eslint`, `typescript-eslint`, `prettier`, `vitest`,
 `supertest`, `mongodb-memory-server`, `@types/multer`.
 

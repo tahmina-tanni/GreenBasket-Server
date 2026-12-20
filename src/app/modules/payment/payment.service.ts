@@ -1,9 +1,9 @@
 ﻿import { AppError } from "../../errors/AppError";
 import { Cart } from "../cart/cart.model";
 import { Order } from "../order/order.model";
+import { releaseOrderStock } from "../order/order.stock";
 import { Payment } from "../payment/payment.model";
 import {
-  restoreStockForOrderItems,
   validateSSLCommerzTransaction,
   type SSLCommerzValidationResponse,
 } from "./payment.helpers";
@@ -15,6 +15,13 @@ const findByTranId = async (tranId: string) => {
   const order = await Order.findById(payment.order);
   if (!order) throw AppError.notFound("Order not found for payment");
   return { payment, order };
+};
+
+/** These callbacks are SSLCommerz-only: an unsigned request must never change a Stripe or COD payment. */
+const findSSLCommerzByTranId = async (tranId: string) => {
+  const found = await findByTranId(tranId);
+  if (found.payment.method !== "sslcommerz") throw AppError.notFound("Payment record not found");
+  return found;
 };
 
 const isVerifiedSuccess = (
@@ -40,7 +47,7 @@ export const markPaidFromGateway = async (payload: GatewayCallbackPayload) => {
   const valId = String(payload.val_id || "");
   if (!tranId || !valId) throw AppError.badRequest("Missing payment verification data");
 
-  const { payment, order } = await findByTranId(tranId);
+  const { payment, order } = await findSSLCommerzByTranId(tranId);
 
   // Idempotent: if already verified paid, return current state.
   if (payment.status === "paid" && order.paymentStatus === "paid") {
@@ -88,7 +95,7 @@ export const markPaidFromGateway = async (payload: GatewayCallbackPayload) => {
 export const markFailedFromGateway = async (payload: GatewayCallbackPayload) => {
   const tranId = String(payload.tran_id || "");
   if (!tranId) throw AppError.badRequest("Missing payment transaction id");
-  const { payment, order } = await findByTranId(tranId);
+  const { payment, order } = await findSSLCommerzByTranId(tranId);
 
   if (payment.status === "paid" || order.paymentStatus === "paid") {
     return { payment, order, alreadyProcessed: true };
@@ -108,9 +115,7 @@ export const markFailedFromGateway = async (payload: GatewayCallbackPayload) => 
   // Restore stock if it was reserved at checkout and not yet restored by cancellation.
   // We use a simple guard: only restore when order is still pending and not cancelled.
   if (order.orderStatus === "pending") {
-    await restoreStockForOrderItems(
-      order.items.map((item) => ({ product: item.product, quantity: item.quantity })),
-    );
+    await releaseOrderStock(order._id);
     order.orderStatus = "cancelled";
     order.cancelledAt = new Date();
     order.statusHistory.push({
@@ -128,7 +133,7 @@ export const markFailedFromGateway = async (payload: GatewayCallbackPayload) => 
 export const markCancelledFromGateway = async (payload: GatewayCallbackPayload) => {
   const tranId = String(payload.tran_id || "");
   if (!tranId) throw AppError.badRequest("Missing payment transaction id");
-  const { payment, order } = await findByTranId(tranId);
+  const { payment, order } = await findSSLCommerzByTranId(tranId);
 
   if (payment.status === "paid" || order.paymentStatus === "paid") {
     return { payment, order, alreadyProcessed: true };
@@ -141,9 +146,7 @@ export const markCancelledFromGateway = async (payload: GatewayCallbackPayload) 
     order.paymentStatus = "cancelled";
   }
   if (order.orderStatus === "pending") {
-    await restoreStockForOrderItems(
-      order.items.map((item) => ({ product: item.product, quantity: item.quantity })),
-    );
+    await releaseOrderStock(order._id);
     order.orderStatus = "cancelled";
     order.cancelledAt = new Date();
     order.statusHistory.push({

@@ -94,6 +94,17 @@ const envSchema = z.object({
   SSLCOMMERZ_CANCEL_URL: optionalUrl,
   SSLCOMMERZ_IPN_URL: optionalUrl,
 
+  /** Stripe Test Mode only. A live secret key is deliberately rejected at runtime. */
+  STRIPE_SECRET_KEY: optionalSecret,
+  STRIPE_WEBHOOK_SECRET: optionalSecret,
+  STRIPE_CURRENCY: z
+    .string()
+    .trim()
+    .length(3, "must be a three-letter ISO currency code")
+    .regex(/^[A-Za-z]{3}$/, "must be a three-letter ISO currency code")
+    .default("BDT")
+    .transform((value) => value.toUpperCase()),
+
   GEMINI_API_KEY: optionalSecret,
   GEMINI_MODEL: z.string().default("gemini-2.0-flash"),
 });

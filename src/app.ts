@@ -8,8 +8,10 @@ import { env } from "./config";
 import "./app/models";
 import { errorHandler } from "./app/middlewares/errorHandler";
 import { notFound } from "./app/middlewares/notFound";
+import { requireDatabase } from "./app/middlewares/requireDatabase";
 import { apiRateLimiter } from "./app/middlewares/rateLimiter";
 import { sanitizeInput } from "./app/middlewares/sanitizeInput";
+import { stripeWebhookRouter } from "./app/modules/payment/stripe.route";
 import { router } from "./app/routes";
 
 const corsOptions: CorsOptions = {
@@ -39,6 +41,11 @@ export const createApp = (): Application => {
   app.use(helmet());
   app.use(cors(corsOptions));
   app.use(cookieParser());
+
+  // Stripe verifies the exact bytes it sent, so this endpoint must be mounted before
+  // express.json()/sanitizeInput. It answers requests itself and never reaches the main router.
+  app.use("/api/v1/payments/stripe/webhook", apiRateLimiter, requireDatabase, stripeWebhookRouter);
+
   app.use(express.json({ limit: "100kb" }));
   app.use(express.urlencoded({ extended: true, limit: "100kb" }));
   app.use(sanitizeInput);

@@ -3,10 +3,25 @@ import { requireUser } from "../../middlewares/auth";
 import { sendResponse } from "../../utils/sendResponse";
 import { env } from "../../../config";
 import * as paymentService from "./payment.service";
+import { isStripeConfigured } from "./stripe.config";
 import type { GatewayCallbackPayload } from "./payment.validation";
 
 const callbackBody = (req: Request) => req.body as GatewayCallbackPayload;
 const params = (req: Request) => req.validated?.params as { transactionId: string };
+
+/** Only booleans are returned: no keys, URLs, or gateway configuration values are exposed. */
+export const options = (_req: Request, res: Response) => {
+  sendResponse(res, {
+    message: "Payment options retrieved successfully",
+    data: {
+      methods: {
+        cod: true,
+        sslcommerz: Boolean(env.SSLCOMMERZ_STORE_ID && env.SSLCOMMERZ_STORE_PASSWORD),
+        stripe: isStripeConfigured(),
+      },
+    },
+  });
+};
 
 export const success = async (req: Request, res: Response) => {
   const result = await paymentService.markPaidFromGateway(callbackBody(req));
@@ -139,6 +154,7 @@ export const myPayment = async (req: Request, res: Response) => {
         orderNumber: result.payment.orderNumber,
         failureReason: result.payment.failureReason ?? null,
         paidAt: result.payment.paidAt ?? null,
+        refundStatus: result.payment.refundStatus ?? null,
       },
       order: {
         id: String(result.order._id),

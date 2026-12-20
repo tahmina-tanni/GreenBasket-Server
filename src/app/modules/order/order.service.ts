@@ -8,7 +8,8 @@ import { Product } from "../product/product.model";
 import { Store } from "../store/store.model";
 import { Payment } from "../payment/payment.model";
 import { Order, generateOrderNumber, type OrderDocument } from "./order.model";
-import { ORDER_STATUS_TRANSITIONS } from "./order.constant";
+import { releaseOrderStock } from "./order.stock";
+import { ORDER_STATUSES, ORDER_STATUS_TRANSITIONS } from "./order.constant";
 import type { CheckoutInput } from "./order.validation";
 import type { PaymentDocument } from "../payment/payment.model";
 import type { ProductUnit } from "../product/product.model";
@@ -82,6 +83,7 @@ type PaymentLike = {
   status: string;
   gatewayValidationId?: string | null;
   bankTransactionId?: string | null;
+  refundStatus?: string | null;
   failureReason?: string | null;
   paidAt?: Date | null;
   createdAt: Date;
@@ -150,6 +152,7 @@ const shapePayment = (payment: PaymentLike) => ({
   gatewayValidationId: payment.gatewayValidationId ?? null,
   bankTransactionId: payment.bankTransactionId ?? null,
   failureReason: payment.failureReason ?? null,
+  refundStatus: payment.refundStatus ?? null,
   paidAt: payment.paidAt ?? null,
   createdAt: payment.createdAt,
 });
@@ -279,6 +282,12 @@ async function restoreStock(items: Array<{ product: Types.ObjectId | string; qua
 }
 
 import { ensureSSLCommerzConfigured, initiateSSLCommerzSession } from "../payment/payment.helpers";
+import { ensureStripeConfigured, getStripeCurrency } from "../payment/stripe.config";
+import {
+  expireStripeCheckoutSession,
+  initiateStripeCheckoutSession,
+  markStripeUnpaid,
+} from "../payment/stripe.service";
 
 export const checkout = async (
   userId: string,
@@ -287,6 +296,7 @@ export const checkout = async (
 ) => {
   const prepared = await loadAuthoritativeCart(userId);
   if (input.paymentMethod === "sslcommerz") ensureSSLCommerzConfigured();
+  if (input.paymentMethod === "stripe") ensureStripeConfigured();
   const transactionId = makeTransactionId();
   const orderNumber = generateOrderNumber();
 
@@ -324,7 +334,7 @@ export const checkout = async (
       store: prepared.store._id,
       transactionId,
       amount: prepared.total,
-      currency: "BDT",
+      currency: input.paymentMethod === "stripe" ? getStripeCurrency() : "BDT",
       method: input.paymentMethod,
       status: "unpaid",
     });
@@ -346,21 +356,69 @@ export const checkout = async (
   }
 
   // SSLCommerz
+  if (input.paymentMethod === "sslcommerz") {
+    try {
+      const session = await initiateSSLCommerzSession({
+        transactionId,
+        total: prepared.total,
+        customerName: input.deliveryInfo.customerName,
+        customerEmail: context.customerEmail,
+        customerPhone: input.deliveryInfo.contactNumber,
+        customerAddress: input.deliveryInfo.address,
+        productName:
+          prepared.items
+            .map((i) => i.name)
+            .slice(0, 3)
+            .join(", ") || "GreenBasket order",
+        storeName: prepared.store.name,
+      });
+
+      const populated = await Order.findById(order._id)
+        .populate("store", "name slug city phone")
+        .lean();
+      return {
+        order: toOrder(populated as unknown as OrderLike),
+        payment: shapePayment(payment as unknown as PaymentLike),
+        checkout: {
+          method: "sslcommerz" as const,
+          nextAction: "redirect" as const,
+          gatewayUrl: session.gatewayUrl,
+        },
+      };
+    } catch (error) {
+      // keep order+payment as unpaid/failed-init marker? safer to mark failed and restore stock.
+      await Payment.updateOne(
+        { _id: payment._id, status: "unpaid" },
+        { $set: { status: "failed", failureReason: "Failed to initiate payment session" } },
+      );
+      await Order.updateOne(
+        { _id: order._id, paymentStatus: "unpaid" },
+        { $set: { paymentStatus: "failed" } },
+      );
+      await releaseOrderStock(order._id);
+      throw error;
+    }
+  }
+
+  // Stripe Test Mode. Line-item prices come from the authoritative cart loaded above.
   try {
-    const session = await initiateSSLCommerzSession({
+    const session = await initiateStripeCheckoutSession({
       transactionId,
-      total: prepared.total,
-      customerName: input.deliveryInfo.customerName,
+      orderNumber,
+      deliveryCharge: prepared.deliveryCharge,
       customerEmail: context.customerEmail,
-      customerPhone: input.deliveryInfo.contactNumber,
-      customerAddress: input.deliveryInfo.address,
-      productName:
-        prepared.items
-          .map((i) => i.name)
-          .slice(0, 3)
-          .join(", ") || "GreenBasket order",
-      storeName: prepared.store.name,
+      items: prepared.items.map((item) => ({
+        name: item.name,
+        description: `${item.quantity} × ${item.unitQuantity} ${item.unit}`,
+        quantity: item.quantity,
+        unitAmount: Math.round(item.unitPrice * 100),
+      })),
     });
+    // Kept so the hosted page can be closed if the customer cancels the order.
+    await Payment.updateOne(
+      { _id: payment._id },
+      { $set: { gatewayValidationId: session.sessionId } },
+    );
 
     const populated = await Order.findById(order._id)
       .populate("store", "name slug city phone")
@@ -369,22 +427,16 @@ export const checkout = async (
       order: toOrder(populated as unknown as OrderLike),
       payment: shapePayment(payment as unknown as PaymentLike),
       checkout: {
-        method: "sslcommerz" as const,
+        method: "stripe" as const,
         nextAction: "redirect" as const,
         gatewayUrl: session.gatewayUrl,
+        sessionId: session.sessionId,
+        expiresAt: session.expiresAt,
       },
     };
   } catch (error) {
-    // keep order+payment as unpaid/failed-init marker? safer to mark failed and restore stock.
-    await Payment.updateOne(
-      { _id: payment._id, status: "unpaid" },
-      { $set: { status: "failed", failureReason: "Failed to initiate payment session" } },
-    );
-    await Order.updateOne(
-      { _id: order._id, paymentStatus: "unpaid" },
-      { $set: { paymentStatus: "failed" } },
-    );
-    await restoreStock(prepared.items.map((i) => ({ product: i.product, quantity: i.quantity })));
+    // No Checkout page exists, so the order can never be paid: cancel it and release stock once.
+    await markStripeUnpaid(transactionId, "failed", "Failed to initiate Stripe Checkout session");
     throw error;
   }
 };
@@ -443,20 +495,42 @@ export const cancelMyOrder = async (userId: string, orderId: string) => {
     throw AppError.badRequest("Paid orders cannot be cancelled from here");
   }
 
-  order.orderStatus = "cancelled";
-  order.cancelledAt = new Date();
-  order.statusHistory.push({
-    status: "cancelled",
-    changedAt: new Date(),
-    note: "Cancelled by customer",
-  });
-  await order.save();
-
-  await restoreStock(order.items.map((i) => ({ product: i.product, quantity: i.quantity })));
-  await Payment.updateMany(
-    { order: order._id, status: "unpaid" },
-    { $set: { status: "cancelled", failureReason: "Cancelled by customer" } },
+  // Atomic: a concurrent payment, cancellation or status change lets only one update win.
+  const now = new Date();
+  const cancelled = await Order.findOneAndUpdate(
+    {
+      _id: order._id,
+      orderStatus: {
+        $in: ORDER_STATUSES.filter((s) => ORDER_STATUS_TRANSITIONS[s].includes("cancelled")),
+      },
+      paymentStatus: { $ne: "paid" },
+    },
+    {
+      $set: { orderStatus: "cancelled", cancelledAt: now },
+      $push: {
+        statusHistory: { status: "cancelled", changedAt: now, note: "Cancelled by customer" },
+      },
+    },
+    { returnDocument: "after" },
   );
+
+  if (cancelled) {
+    await releaseOrderStock(order._id);
+    await Payment.updateMany(
+      { order: order._id, status: "unpaid" },
+      { $set: { status: "cancelled", failureReason: "Cancelled by customer" } },
+    );
+    if (order.paymentMethod === "stripe") await expireStripeCheckoutSession(order._id);
+  } else {
+    const current = await Order.findById(order._id).select("orderStatus paymentStatus").lean();
+    if (current?.orderStatus !== "cancelled") {
+      throw AppError.badRequest(
+        current?.paymentStatus === "paid"
+          ? "Paid orders cannot be cancelled from here"
+          : "This order can no longer be cancelled",
+      );
+    }
+  }
 
   const populated = await Order.findById(order._id)
     .populate("store", "name slug city phone")

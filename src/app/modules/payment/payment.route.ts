@@ -3,8 +3,10 @@ import { validateRequest } from "../../middlewares/validateRequest";
 import * as paymentController from "./payment.controller";
 import { gatewayCallbackSchema, transactionParamSchema } from "./payment.validation";
 
-/** Gateway callbacks are public: they are authenticated by server-side SSLCommerz validation. */
+/** Gateway callbacks are public: they are authenticated by server-side gateway validation. */
 export const paymentRouter = Router();
+paymentRouter.get("/options", paymentController.options);
+
 paymentRouter.post(
   "/success",
   validateRequest({ body: gatewayCallbackSchema }),

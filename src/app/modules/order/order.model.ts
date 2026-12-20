@@ -54,6 +54,8 @@ export interface IOrder {
   paidAt?: Date;
   deliveredAt?: Date;
   cancelledAt?: Date;
+  /** Set once when reserved stock is returned; see releaseOrderStock(). */
+  stockReleasedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -127,6 +129,7 @@ const orderSchema = new Schema<IOrder>(
     paidAt: { type: Date },
     deliveredAt: { type: Date },
     cancelledAt: { type: Date },
+    stockReleasedAt: { type: Date },
   },
   { timestamps: true },
 );

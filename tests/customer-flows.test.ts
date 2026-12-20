@@ -437,4 +437,40 @@ describe("SSLCommerz callbacks", () => {
     const cart = await api().get("/api/v1/customer/cart").set(headers);
     expect(cart.body.data.cart.items).toHaveLength(1);
   });
+
+  it("restores stock once when the session cannot be created and the customer then cancels", async () => {
+    const { category, manager } = await catalogFixture();
+    const product = await createProduct(manager.cookies, category.id, {
+      name: "Gateway Down Milk",
+      price: 100,
+      stock: 5,
+    });
+    const { headers } = await customerHeaders();
+    await api()
+      .post("/api/v1/customer/cart")
+      .set(headers)
+      .send({ productId: product.id, quantity: 2 });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: "FAILED" }) }),
+    );
+    const checkout = await api()
+      .post("/api/v1/customer/orders/checkout")
+      .set(headers)
+      .send({
+        deliveryInfo: {
+          customerName: "Test Customer",
+          contactNumber: "01700000000",
+          address: "12 Test Road, Dhaka",
+        },
+        paymentMethod: "sslcommerz",
+      });
+    expect(checkout.status).toBe(503);
+    const order = await Order.findOne();
+    expect(order).toMatchObject({ orderStatus: "pending", paymentStatus: "failed" });
+
+    const cancel = await api().post(`/api/v1/customer/orders/${order?._id}/cancel`).set(headers);
+    expect(cancel.status).toBe(200);
+    expect((await Product.findById(product.id))?.stock).toBe(5);
+  });
 });

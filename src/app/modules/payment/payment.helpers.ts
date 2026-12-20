@@ -1,7 +1,5 @@
-﻿import { Types } from "mongoose";
-import { AppError } from "../../errors/AppError";
+﻿import { AppError } from "../../errors/AppError";
 import { env } from "../../../config";
-import { Product } from "../product/product.model";
 
 const sslczBase = () =>
   env.SSLCOMMERZ_IS_LIVE ? "https://securepay.sslcommerz.com" : "https://sandbox.sslcommerz.com";
@@ -93,14 +91,4 @@ export async function validateSSLCommerzTransaction(valId: string, _transactionI
     throw AppError.serviceUnavailable("Unable to verify payment with SSLCommerz");
   }
   return data;
-}
-
-export async function restoreStockForOrderItems(
-  items: Array<{ product: Types.ObjectId | string; quantity: number }>,
-) {
-  await Promise.all(
-    (items || []).map((item) =>
-      Product.updateOne({ _id: item.product }, { $inc: { stock: item.quantity } }),
-    ),
-  );
 }

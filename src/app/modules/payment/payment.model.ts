@@ -1,9 +1,13 @@
 import { HydratedDocument, Schema, Types, model } from "mongoose";
 import {
+  PAYMENT_CURRENCIES,
   PAYMENT_METHODS,
   PAYMENT_STATUSES,
+  PaymentCurrency,
   PaymentMethod,
   PaymentStatus,
+  REFUND_STATUSES,
+  RefundStatus,
 } from "../order/order.constant";
 
 export interface IPayment {
@@ -15,15 +19,18 @@ export interface IPayment {
   /** Our transaction id (sent to the gateway as tran_id). */
   transactionId: string;
   amount: number;
-  currency: "BDT";
+  currency: PaymentCurrency;
   method: PaymentMethod;
   status: PaymentStatus;
-  /** Gateway validation reference (SSLCommerz val_id). */
+  /** Gateway reference (SSLCommerz val_id or Stripe Checkout Session id). */
   gatewayValidationId?: string;
   bankTransactionId?: string;
   cardType?: string;
   failureReason?: string;
   paidAt?: Date;
+  /** Only set when a payment arrived for an order that was already cancelled. */
+  refundStatus?: RefundStatus;
+  refundId?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -38,7 +45,7 @@ const paymentSchema = new Schema<IPayment>(
     store: { type: Schema.Types.ObjectId, ref: "Store", required: true },
     transactionId: { type: String, required: true, trim: true, maxlength: 64 },
     amount: { type: Number, required: true, min: 0 },
-    currency: { type: String, enum: ["BDT"], required: true, default: "BDT" },
+    currency: { type: String, enum: PAYMENT_CURRENCIES, required: true, default: "BDT" },
     method: { type: String, enum: PAYMENT_METHODS, required: true },
     status: { type: String, enum: PAYMENT_STATUSES, required: true, default: "unpaid" },
     gatewayValidationId: { type: String, trim: true, maxlength: 100 },
@@ -46,6 +53,8 @@ const paymentSchema = new Schema<IPayment>(
     cardType: { type: String, trim: true, maxlength: 60 },
     failureReason: { type: String, trim: true, maxlength: 300 },
     paidAt: { type: Date },
+    refundStatus: { type: String, enum: REFUND_STATUSES },
+    refundId: { type: String, trim: true, maxlength: 100 },
   },
   { timestamps: true },
 );

@@ -44,6 +44,10 @@ export default defineConfig({
       SSLCOMMERZ_FAIL_URL: "http://localhost:3000/payment/fail",
       SSLCOMMERZ_CANCEL_URL: "http://localhost:3000/payment/cancel",
       SSLCOMMERZ_IPN_URL: "http://localhost:5000/api/v1/payments/sslcommerz/ipn",
+      // Test-mode placeholders only; all Stripe API calls are mocked in tests.
+      STRIPE_SECRET_KEY: "sk_test_only_0123456789abcdef",
+      STRIPE_WEBHOOK_SECRET: "whsec_test_only_signing_secret",
+      STRIPE_CURRENCY: "BDT",
     },
   },
 });
