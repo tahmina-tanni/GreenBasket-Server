@@ -5,6 +5,7 @@ import { authRouter } from "../modules/auth/auth.route";
 import { categoryRouter } from "../modules/category/category.route";
 import { healthRouter } from "../modules/health/health.route";
 import { productRouter } from "../modules/product/product.route";
+import { paymentRouter } from "../modules/payment/payment.route";
 import { storeRouter } from "../modules/store/store.route";
 import { uploadRouter } from "../modules/upload/upload.route";
 import { userRouter } from "../modules/user/user.route";
@@ -23,6 +24,7 @@ const noStore = (_req: Request, res: Response, next: NextFunction) => {
  */
 const moduleRoutes: { path: string; route: Router; kind?: "private" | "catalog" }[] = [
   { path: "/health", route: healthRouter },
+  { path: "/payments", route: paymentRouter, kind: "private" },
   { path: "/auth", route: authRouter, kind: "private" },
   { path: "/users", route: userRouter, kind: "private" },
   { path: "/admin", route: adminRouter, kind: "private" },

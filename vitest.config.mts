@@ -37,6 +37,13 @@ export default defineConfig({
       CLOUDINARY_CLOUD_NAME: "",
       CLOUDINARY_API_KEY: "",
       CLOUDINARY_API_SECRET: "",
+      SSLCOMMERZ_STORE_ID: "sandbox-store-id",
+      SSLCOMMERZ_STORE_PASSWORD: "sandbox-store-password",
+      SSLCOMMERZ_IS_LIVE: "false",
+      SSLCOMMERZ_SUCCESS_URL: "http://localhost:3000/payment/success",
+      SSLCOMMERZ_FAIL_URL: "http://localhost:3000/payment/fail",
+      SSLCOMMERZ_CANCEL_URL: "http://localhost:3000/payment/cancel",
+      SSLCOMMERZ_IPN_URL: "http://localhost:5000/api/v1/payments/sslcommerz/ipn",
     },
   },
 });

@@ -5,6 +5,9 @@ import { Store } from "../store/store.model";
 import { adminStoreRouter, managerStoreRouter } from "../store/store.route";
 import { adminCategoryRouter } from "../category/category.route";
 import { managerProductRouter } from "../product/product.route";
+import { customerCartRouter } from "../cart/cart.route";
+import { customerOrderRouter } from "../order/order.route";
+import { customerPaymentRouter } from "../payment/payment.route";
 
 /**
  * Role-scoped route groups. Each group is guarded once at the router level, so every route
@@ -56,3 +59,6 @@ customerRouter.get("/", (req: Request, res: Response) => {
     data: { role: requireUser(req).role, scope: "customer" },
   });
 });
+customerRouter.use("/cart", customerCartRouter);
+customerRouter.use("/orders", customerOrderRouter);
+customerRouter.use("/payments", customerPaymentRouter);
