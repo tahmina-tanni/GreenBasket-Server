@@ -5,6 +5,7 @@ import { Category } from "../category/category.model";
 import { Order } from "../order/order.model";
 import { Product } from "../product/product.model";
 import { Store } from "../store/store.model";
+import { describeCloudinaryError } from "./cloudinaryError";
 import { imageOwner, ownedPublicId } from "./image.asset";
 
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -86,8 +87,20 @@ export const uploadImageBuffer = (buffer: Buffer, folder: string): Promise<Uploa
       },
       (error, result) => {
         if (error || !result) {
-          // The provider's error text may include account details, so it is not forwarded.
-          console.error("[upload] Cloudinary upload failed:", error?.http_code ?? "no result");
+          // The client gets a generic message. The log gets Cloudinary's status and reason,
+          // with keys, secrets, the cloud name, signatures and URLs removed.
+          const failure = error
+            ? describeCloudinaryError(error, [
+                env.CLOUDINARY_API_SECRET,
+                env.CLOUDINARY_API_KEY,
+                env.CLOUDINARY_CLOUD_NAME,
+              ])
+            : null;
+          console.error(
+            failure
+              ? `[upload] Cloudinary upload failed: ${failure.httpCode ?? "no status"} ${failure.name}: ${failure.message}`
+              : "[upload] Cloudinary upload failed: no result",
+          );
           reject(new AppError(502, "Image upload failed. Please try again.", "UPLOAD_FAILED"));
           return;
         }

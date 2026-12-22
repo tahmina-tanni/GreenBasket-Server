@@ -21,6 +21,7 @@ const cloud = vi.hoisted(() => ({
   destroy: vi.fn(),
   config: vi.fn(),
   fail: false,
+  failure: undefined as Record<string, unknown> | undefined,
 }));
 
 vi.mock("cloudinary", () => ({
@@ -37,7 +38,9 @@ vi.mock("cloudinary", () => ({
         return {
           end: (buffer: Buffer) => {
             if (cloud.fail) {
-              callback({ http_code: 401, message: "Invalid api_key 1234 for cloud demo" });
+              callback(
+                cloud.failure ?? { http_code: 401, message: "Invalid api_key 1234 for cloud demo" },
+              );
               return;
             }
             callback(undefined, {
@@ -77,6 +80,7 @@ beforeEach(() => {
   cloud.destroy.mockClear();
   cloud.destroy.mockResolvedValue({ result: "ok" });
   cloud.fail = false;
+  cloud.failure = undefined;
 });
 
 const png = (size = 64) =>
@@ -186,6 +190,32 @@ describe("Image upload with Cloudinary configured (mocked SDK)", () => {
     spy.mockRestore();
     expect(res.status).toBe(502);
     expect(JSON.stringify(res.body)).not.toMatch(/api_key|1234|demo/);
+  });
+
+  it("logs Cloudinary's status and reason without credentials, signatures or URLs", async () => {
+    const { admin } = await catalogFixture();
+    cloud.fail = true;
+    cloud.failure = {
+      http_code: 403,
+      name: "Error",
+      message: `Upload denied for API key ${CREDENTIALS.CLOUDINARY_API_KEY} on ${CREDENTIALS.CLOUDINARY_CLOUD_NAME} (secret ${CREDENTIALS.CLOUDINARY_API_SECRET}) https://api.cloudinary.com/v1_1/${CREDENTIALS.CLOUDINARY_CLOUD_NAME}/image/upload?signature=0123456789abcdef0123`,
+    };
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const res = await api()
+      .post("/api/v1/uploads/image")
+      .set(asUser(admin.cookies))
+      .attach("image", png(), { filename: "a.png", contentType: "image/png" });
+    const logged = spy.mock.calls.map((call) => call.join(" ")).join("\n");
+    spy.mockRestore();
+
+    expect(res.status).toBe(502);
+    expect(res.body.message).toBe("Image upload failed. Please try again.");
+    expect(logged).toContain(
+      "[upload] Cloudinary upload failed: 403 Error: Upload denied for API key [redacted]",
+    );
+    for (const value of Object.values(CREDENTIALS)) expect(logged).not.toContain(value);
+    expect(logged).not.toMatch(/https?:|signature=0123|0123456789abcdef/);
+    expect(JSON.stringify(res.body)).not.toMatch(/denied|test-key|test-cloud/);
   });
 });
 
