@@ -1,0 +1,9 @@
+# Only the committed project is needed to build and run the API.
+.env
+.env.*
+!.env.example
+node_modules
+dist
+coverage
+tests
+*.log

@@ -234,16 +234,20 @@ check and a reviewer can see whether MongoDB is connected.
 
 ## Deployment
 
-1. Create a MongoDB Atlas database for production and allow the host's outbound IPs.
-2. Create a Node.js web service (for example Render or Railway) from this repository:
-   build `npm ci && npm run build`, start `npm run start`, Node 20 or newer.
+1. Create a MongoDB Atlas database for production. Serverless hosts have no fixed outbound IPs, so
+   the Atlas network access list must allow them (for example `0.0.0.0/0` with a strong password).
+2. **Vercel (used for the live API):** import this repository as a project. `vercel.json` routes every
+   request to the serverless entry `api/index.ts`, which reuses `createApp()` and one MongoDB
+   connection per warm instance. **Any long-lived Node host** (Render, Railway): build
+   `npm ci && npm run build`, start `npm run start`, Node 20 or newer.
 3. Set the environment variables listed below on the host, with `NODE_ENV=production`,
    `COOKIE_SECURE=true`, `TRUST_PROXY=1` and the deployed client URL in `CLIENT_URL`. The client
    forwards `/api/v1` through its own origin, so the auth cookies are first-party and
    `COOKIE_SAME_SITE=lax` works.
 4. Run `npm run seed:admin` once with the production `ADMIN_*` values, then `npm run db:sync-indexes`.
    Do not run `seed:demo` in production (it refuses to).
-5. Set the host's health check path to `/api/v1/health`.
+5. Check `/api/v1/health` after each deploy (`data.db` must be `connected`). On a long-lived host,
+   set it as the health check path. On serverless hosts the in-memory rate limits count per instance.
 6. Integrations: add `GEMINI_API_KEY`, the three `CLOUDINARY_*` values and `GOOGLE_CLIENT_ID`. For Google
    sign-in, add the client's production URL to the OAuth client's authorised JavaScript origins. For
    Stripe, add a test-mode webhook endpoint `https://<api-host>/api/v1/payments/stripe/webhook` and
