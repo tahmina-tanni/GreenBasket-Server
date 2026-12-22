@@ -24,7 +24,7 @@ const requireAssistant = (_req: Request, _res: Response, next: NextFunction) => 
 const chatLimiter = buildRateLimiter({
   limit: env.AI_RATE_LIMIT_MAX,
   message: "You have reached the assistant's message limit. Please try again in a few minutes.",
-  perUser: true,
+  key: "user",
 });
 
 const getStatus = (_req: Request, res: Response) => {

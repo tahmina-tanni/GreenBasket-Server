@@ -54,6 +54,13 @@ const envSchema = z.object({
   DNS_SERVERS: z.string().optional(),
   /** Number of reverse proxies in front of the API (Render/Vercel/Next rewrites). 0 = none. */
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
+  /**
+   * Shared with the client app, which signs each visitor's IP when it forwards an API request.
+   * Without it, requests that arrive through the client's proxy share the proxy's IP.
+   */
+  VISITOR_IP_SECRET: optionalSecret.pipe(
+    z.string().min(32, "VISITOR_IP_SECRET must be at least 32 characters").optional(),
+  ),
 
   JWT_ACCESS_SECRET: z.string().min(32, "JWT_ACCESS_SECRET must be at least 32 characters"),
   JWT_REFRESH_SECRET: z.string().min(32, "JWT_REFRESH_SECRET must be at least 32 characters"),

@@ -226,6 +226,20 @@ It refuses to run in production and is safe to re-run. The managers sign in as
 DEMO_MANAGER_PASSWORD="choose-a-strong-password" npm run seed:demo
 ```
 
+## Rate limits
+
+- **Who is counted:** general API traffic per signed-in account (from a valid access token),
+  otherwise per visitor IP. Credential endpoints (login, register, password reset) count failed
+  attempts per visitor IP. The assistant counts per customer. Limits answer `429 RATE_LIMITED`
+  with a friendly message.
+- **Visitor IP behind the client's proxy:** the client app forwards `/api/v1` from its own servers,
+  so the platform reports the proxy's address for every visitor. The client sends the visitor's
+  IP in `x-gb-visitor-ip` with an HMAC-SHA256 signature (`x-gb-visitor-signature`) made with
+  `VISITOR_IP_SECRET`. The API uses that IP only when the signature is valid and under five
+  minutes old. Otherwise it uses the address from the connection and the trusted platform proxy
+  (`TRUST_PROXY`). Unsigned or forged headers, extra `X-Forwarded-For` entries and made-up or
+  expired tokens never open a new budget. IPv6 addresses count per /56 network.
+
 ## Health Check
 
 `GET /api/v1/health` is public and never cached. It answers `200` with the service name, API version,
@@ -364,7 +378,7 @@ cart per user, order number and payment transaction ID. Sessions expire automati
 
 ## Environment Variables (names only)
 
-- App: `NODE_ENV`, `PORT`, `CLIENT_URL`, `TRUST_PROXY`
+- App: `NODE_ENV`, `PORT`, `CLIENT_URL`, `TRUST_PROXY`, `VISITOR_IP_SECRET` (shared with the client)
 - DNS (optional): `DNS_SERVERS`
 - Database: `MONGODB_URI`
 - Auth: `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `JWT_ACCESS_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN`,
