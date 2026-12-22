@@ -398,4 +398,6 @@ Development: `typescript`, `tsx`, `eslint`, `typescript-eslint`, `prettier`, `vi
 
 ## Live API
 
-- Live API URL: _to be added after deployment_ (health check: `<live-url>/api/v1/health`)
+- Live API: https://greenbasket-server-gamma.vercel.app (health check:
+  https://greenbasket-server-gamma.vercel.app/api/v1/health)
+- Live site: https://greenbasket-client-delta.vercel.app
