@@ -106,7 +106,13 @@ const envSchema = z.object({
     .transform((value) => value.toUpperCase()),
 
   GEMINI_API_KEY: optionalSecret,
-  GEMINI_MODEL: z.string().default("gemini-2.0-flash"),
+  GEMINI_MODEL: z
+    .string()
+    .optional()
+    .transform((value) => value?.trim() || "gemini-3.5-flash-lite")
+    .pipe(z.string().regex(/^[A-Za-z0-9._-]{1,80}$/, "must be a model name")),
+  /** Grocery Assistant messages allowed per customer per rate-limit window. */
+  AI_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
 });
 
 const parsed = envSchema.safeParse(process.env);

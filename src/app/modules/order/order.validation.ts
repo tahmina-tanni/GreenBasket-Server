@@ -1,5 +1,6 @@
 ﻿import { z } from "zod";
-import { PAYMENT_METHODS } from "./order.constant";
+import { paginationQuery } from "../../utils/query";
+import { ORDER_STATUSES, PAYMENT_METHODS, PAYMENT_STATUSES } from "./order.constant";
 
 const phoneSchema = z
   .string()
@@ -43,4 +44,30 @@ export const listOrdersQuerySchema = z
   })
   .strict();
 
+export const managerOrdersQuerySchema = z
+  .object({
+    ...paginationQuery,
+    /** Matches the order number or the customer name on the order. */
+    search: z.string().trim().max(100, "Search is too long").optional(),
+    status: z.enum(ORDER_STATUSES).optional(),
+    paymentStatus: z.enum(PAYMENT_STATUSES).optional(),
+    paymentMethod: z.enum(PAYMENT_METHODS).optional(),
+  })
+  .strict();
+
+/** Only the order status can be sent; payment fields are rejected as unknown keys. */
+export const updateOrderStatusSchema = z
+  .object({
+    status: z.enum(ORDER_STATUSES).exclude(["pending"], { message: "Choose a valid order status" }),
+    /** Shown to the customer in the order's timeline. */
+    reason: z.string().trim().max(200, "Reason is too long").optional(),
+  })
+  .strict()
+  .refine((input) => !input.reason || input.status === "cancelled", {
+    path: ["reason"],
+    message: "A reason can only be given when cancelling",
+  });
+
+export type ManagerOrdersQuery = z.infer<typeof managerOrdersQuerySchema>;
+export type UpdateOrderStatusInput = z.infer<typeof updateOrderStatusSchema>;
 export type CheckoutInput = z.infer<typeof checkoutSchema>;

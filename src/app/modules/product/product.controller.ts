@@ -49,6 +49,13 @@ export const getProduct = async (req: Request, res: Response) => {
   sendResponse(res, { message: "Product retrieved successfully", data: { product } });
 };
 
+// ---------------------------------------------------------------- admin
+
+export const adminListProducts = async (req: Request, res: Response) => {
+  const { products, meta } = await productService.listProductsForAdmin(listQuery(req));
+  sendResponse(res, { message: "Products retrieved successfully", data: { products }, meta });
+};
+
 // ---------------------------------------------------------------- manager (own store only)
 
 export const listMyProducts = async (req: Request, res: Response) => {

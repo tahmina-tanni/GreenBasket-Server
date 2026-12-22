@@ -7,10 +7,9 @@ Backend API for **GreenBasket – Smart Grocery Marketplace & Delivery System** 
 REST API for GreenBasket: customers order groceries from local stores, store managers run their
 store's products and orders, and administrators oversee the platform.
 
-**Current status – Phase 2 (backend foundation):** database models for every entity, secure
-authentication (JWT access/refresh + Google), role-based authorization, profile endpoints,
-request validation and security middleware. Store/product/cart/order/payment endpoints, dashboards
-and the AI assistant are built in later phases.
+**Current status:** authentication, roles, the catalog, cart, checkout, orders, Stripe Test Mode and
+Cash on Delivery, image uploads, the AI Grocery Assistant, the admin / store-manager dashboards and
+order management by store managers are implemented.
 
 ## Tech Stack
 
@@ -19,6 +18,30 @@ and the AI assistant are built in later phases.
 - Zod 4 (environment and request validation)
 - Custom JWT auth (jsonwebtoken) + Google Identity Services (google-auth-library)
 - Vitest + Supertest + mongodb-memory-server (tests)
+
+## Architecture
+
+```
+src/
+  server.ts            starts HTTP, connects MongoDB, shuts down cleanly
+  app.ts               Express app: security middleware, routes, 404 and error handlers
+  config/              Zod-validated environment, MongoDB connection, DNS
+  app/routes/          mounts every module under /api/v1
+  app/middlewares/     auth (requireUser + role guard), validateRequest, rate limits, errors
+  app/modules/<name>/  model, validation, service, controller, route per feature
+  scripts/             seed:admin, seed:demo, index sync, Stripe test server
+tests/                 Vitest + Supertest against an in-memory MongoDB
+```
+
+- **Request flow:** route → rate limit → `requireUser` (session + role from the database) →
+  `validateRequest` (Zod, unknown fields rejected) → controller → service → Mongoose. Responses go
+  through one helper, errors through one `AppError` handler, so every reply has the same shape.
+- **Role routers:** `/api/v1/admin/*`, `/api/v1/manager/*` and `/api/v1/customer/*` each check the
+  role once at the router, so a module cannot forget the check. A manager's store always comes from
+  the session, never from the request.
+- **Money and stock** are decided on the server only: prices, discounts, delivery charge and totals
+  are recalculated at checkout, and stock is reserved with conditional updates so two buyers cannot
+  take the last unit.
 
 ## Key Features (Phase 2)
 
@@ -53,12 +76,77 @@ and the AI assistant are built in later phases.
   (`newest`, `price_asc`, `price_desc`, `name_asc`, `name_desc`, `discount_desc`) and
   pagination (`page`, `limit` up to 50) with `meta`. Public listings only show active products
   from active stores and categories.
-- **Image upload (Cloudinary):** server-side only. Requires an admin or manager session (a
-  manager needs an active store), one file of at most 5 MB, JPEG/PNG/WebP/AVIF checked by MIME
-  type and by the file's own bytes, and a separate rate limit. Images that are removed from a
-  product, or belong to a deleted product, are deleted from Cloudinary when no other product
-  still uses them. Without Cloudinary credentials the endpoint answers
-  `503 UPLOADS_NOT_CONFIGURED` and nothing is faked.
+- **Image upload (Cloudinary):** see [Image Uploads](#image-uploads-cloudinary).
+
+## Image Uploads (Cloudinary)
+
+- Uploads go browser → this API → Cloudinary. The API key and secret stay on the server.
+- Only administrators and Store Managers with an active store can upload: one file, at most 5 MB,
+  JPEG/PNG/WebP/AVIF checked by MIME type **and** by the file's own bytes, with its own rate limit.
+  Files are held in memory only and never written to disk.
+- A manager's images are stored in `greenbasket/stores/<storeId>`, an administrator's in
+  `greenbasket/platform`. A store cannot use an image uploaded by another store.
+- The secure URL and the Cloudinary public ID are saved in MongoDB (`imageAssets` on products,
+  `imagePublicId` on categories, `logoPublicId` / `coverImagePublicId` on stores). The public ID is
+  always derived on the server and never accepted from a client.
+- Replacing an image or deleting its record deletes the old file from Cloudinary, unless another
+  product, category, store or past order still shows it. `POST /uploads/discard` removes an upload
+  that was never saved.
+- Without the three `CLOUDINARY_*` variables uploads answer `503 UPLOADS_NOT_CONFIGURED`.
+
+## AI Grocery Assistant (Gemini)
+
+`POST /api/v1/customer/assistant/chat` takes `{ message, history? }` (message up to 500 characters, up
+to 10 earlier messages) and returns `{ reply, products, shoppingList, remainingMessages }`.
+
+- **Grounded in the real catalog.** The server selects up to 80 currently visible products related
+  to the question, including same-category alternatives, and gives the model short references to
+  them. The model can recommend only by reference: unknown references are dropped, and every
+  product in the response is read again from MongoDB, so price and stock are never the model's words.
+  Amounts of money in the text that match neither a catalog price nor a number the customer
+  typed are removed.
+- The free-text part of an answer is still written by a language model and can be imperfect; the
+  product cards are the authoritative part.
+- **Limits:** customers only, `AI_RATE_LIMIT_MAX` messages per customer per window, 25-second
+  timeout, capped output. No chat history is stored.
+- **Failures** are answered with safe messages: `503 ASSISTANT_NOT_CONFIGURED` without a key, `503
+ASSISTANT_UNAVAILABLE` for a rejected key or retired model, `429`, `502` and `504`. The key is sent to
+  Google in a header and is never logged or returned.
+
+## Dashboards
+
+- **Administrator:** platform totals, order and payment status breakdowns, revenue, recent orders and
+  transactions, plus searchable, paginated lists of orders, transactions, products and managers.
+- **Store Manager:** the same figures for their own store only; the store comes from the session.
+- **Customer:** counts of their own orders by status (pending, delivered, cancelled) and recent
+  orders, over every order they placed.
+- **Revenue** counts only payments this server marked `paid` after verification and that have no
+  refund attached. Unpaid, failed, cancelled and refunded payments are excluded, and currencies are
+  reported separately. Days are calendar days in Asia/Dhaka.
+- Order and payment lists show the customer's name only, never their phone number, address or email.
+- **How the figures are computed:** every number comes from MongoDB aggregation pipelines run
+  in parallel, never from documents loaded into memory. `$group` counts users by role and status,
+  stores, categories and products; orders and payments are grouped by status; revenue sums paid,
+  unrefunded payments per currency; the daily chart groups by `$dateToString` in the Asia/Dhaka
+  time zone. The manager and customer views run the same pipelines with a `$match` on their store
+  or customer id first, so they can never include another store's or customer's data.
+
+## Order management (Store Manager)
+
+- A manager sees and changes orders of their own store only. The store comes from the session, and
+  another store's order answers 404. A manager of an inactive store can read orders but not change
+  them.
+- **Status flow:** `pending → confirmed → processing → out_for_delivery → delivered`, with an optional
+  `ready_for_delivery` step after `processing`. Steps cannot be skipped or reversed. Every change is
+  one conditional update, so a simultaneous cancellation, payment event or double click applies once.
+- **Cancelling** follows the customer rules: until delivery starts and only while unpaid. Reserved
+  stock is returned once, an open Stripe Checkout page is closed, and an optional reason is shown
+  to the customer.
+- **Cash on Delivery:** delivering an order does not mark it paid. `collect-payment` is accepted only
+  for a delivered, unpaid COD order; it records `paidAt` and the manager (`collectedBy`) on the
+  payment, keeps its transaction ID, and from then on the amount counts as revenue.
+- **Online payments** change only through their verified gateway events. Managers cannot mark them
+  paid, and an unpaid online order cannot be confirmed or prepared.
 
 ## Payments (COD, SSLCommerz, Stripe Test Mode)
 
@@ -138,6 +226,29 @@ It refuses to run in production and is safe to re-run. The managers sign in as
 DEMO_MANAGER_PASSWORD="choose-a-strong-password" npm run seed:demo
 ```
 
+## Health Check
+
+`GET /api/v1/health` is public and never cached. It answers `200` with the service name, API version,
+uptime and the database connection state (`data.db`), so a hosting platform can use it as its health
+check and a reviewer can see whether MongoDB is connected.
+
+## Deployment
+
+1. Create a MongoDB Atlas database for production and allow the host's outbound IPs.
+2. Create a Node.js web service (for example Render or Railway) from this repository:
+   build `npm ci && npm run build`, start `npm run start`, Node 20 or newer.
+3. Set the environment variables listed below on the host, with `NODE_ENV=production`,
+   `COOKIE_SECURE=true`, `TRUST_PROXY=1` and the deployed client URL in `CLIENT_URL`. The client
+   forwards `/api/v1` through its own origin, so the auth cookies are first-party and
+   `COOKIE_SAME_SITE=lax` works.
+4. Run `npm run seed:admin` once with the production `ADMIN_*` values, then `npm run db:sync-indexes`.
+   Do not run `seed:demo` in production (it refuses to).
+5. Set the host's health check path to `/api/v1/health`.
+6. Integrations: add `GEMINI_API_KEY`, the three `CLOUDINARY_*` values and `GOOGLE_CLIENT_ID`. For Google
+   sign-in, add the client's production URL to the OAuth client's authorised JavaScript origins. For
+   Stripe, add a test-mode webhook endpoint `https://<api-host>/api/v1/payments/stripe/webhook` and
+   copy its signing secret into `STRIPE_WEBHOOK_SECRET`. Live keys are rejected by design.
+
 ## Scripts
 
 | Script                    | Purpose                                                             |
@@ -213,10 +324,32 @@ Public catalog responses are cacheable for 30 seconds; everything else is `no-st
 | PATCH  | `/api/v1/manager/products/:id`             | Store Manager | Edit an own product                           |
 | DELETE | `/api/v1/manager/products/:id`             | Store Manager | Delete an own product (and its images)        |
 | POST   | `/api/v1/uploads/image`                    | Admin/Manager | Upload one image (`multipart`, field `image`) |
+| POST   | `/api/v1/uploads/discard`                  | Admin/Manager | Delete an upload that was never saved         |
 
 Product list query: `search`, `category`, `store`, `minPrice`, `maxPrice`,
 `availability` (`in_stock`, `low_stock`, `out_of_stock`, `available`), `inStock`, `discounted`,
 `featured`, `sort`, `page`, `limit`.
+
+`GET /api/v1/admin/categories` returns every category, or one page when `page` is given.
+
+### Dashboards and assistant
+
+| Method | Path                                         | Access        | Description                                        |
+| ------ | -------------------------------------------- | ------------- | -------------------------------------------------- |
+| GET    | `/api/v1/admin/overview`                     | Admin         | Platform totals, revenue, breakdowns, recent sales |
+| GET    | `/api/v1/admin/orders`                       | Admin         | All orders (search, status, payment, store)        |
+| GET    | `/api/v1/admin/transactions`                 | Admin         | All payments (search, status, method, store)       |
+| GET    | `/api/v1/admin/products`                     | Admin         | Every store's products, including hidden ones      |
+| GET    | `/api/v1/admin/managers`                     | Admin         | Store Managers with their store                    |
+| PATCH  | `/api/v1/admin/managers/:id/status`          | Admin         | Activate or deactivate a Store Manager             |
+| GET    | `/api/v1/manager/overview`                   | Store Manager | Own store's totals, revenue and recent sales       |
+| GET    | `/api/v1/manager/orders`                     | Store Manager | Own store's orders (search, status, payment)       |
+| GET    | `/api/v1/manager/orders/:id`                 | Store Manager | One own order with delivery details and next steps |
+| PATCH  | `/api/v1/manager/orders/:id/status`          | Store Manager | Next status, or cancel with an optional `reason`   |
+| POST   | `/api/v1/manager/orders/:id/collect-payment` | Store Manager | Record received cash of a delivered COD order      |
+| GET    | `/api/v1/customer/overview`                  | Customer      | Own order counts by status and recent orders       |
+| GET    | `/api/v1/customer/assistant/status`          | Customer      | Whether the assistant is available, and its limits |
+| POST   | `/api/v1/customer/assistant/chat`            | Customer      | Ask the Grocery Assistant                          |
 
 ## Data Model
 
@@ -243,7 +376,8 @@ cart per user, order number and payment transaction ID. Sessions expire automati
 - SSLCommerz: `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_IS_LIVE`,
   `SSLCOMMERZ_SUCCESS_URL`, `SSLCOMMERZ_FAIL_URL`, `SSLCOMMERZ_CANCEL_URL`, `SSLCOMMERZ_IPN_URL`
 - Stripe Test Mode (server only): `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_CURRENCY`
-- Gemini: `GEMINI_API_KEY`, `GEMINI_MODEL`
+- Gemini: `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), `AI_RATE_LIMIT_MAX` (the
+  assistant returns 503 without a key)
 
 ## npm Packages
 
@@ -255,9 +389,9 @@ Development: `typescript`, `tsx`, `eslint`, `typescript-eslint`, `prettier`, `vi
 
 ## Repository
 
-- Client: (to be linked)
-- Server: this repository
+- Client: https://github.com/tahmina-tanni/GreenBasket-Client
+- Server: https://github.com/tahmina-tanni/GreenBasket-Server
 
 ## Live API
 
-- To be added after deployment.
+- Live API URL: _to be added after deployment_ (health check: `<live-url>/api/v1/health`)

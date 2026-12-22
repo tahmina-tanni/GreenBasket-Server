@@ -24,11 +24,14 @@ export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 export const REFUND_STATUSES = ["pending", "refunded", "manual_review"] as const;
 export type RefundStatus = (typeof REFUND_STATUSES)[number];
 
-/** Allowed order status transitions, enforced by the order service in later phases. */
+/**
+ * Allowed order status transitions, enforced by the order services. A store may hand an order to
+ * delivery straight from processing; "ready for delivery" is an optional step in between.
+ */
 export const ORDER_STATUS_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
   pending: ["confirmed", "cancelled"],
   confirmed: ["processing", "cancelled"],
-  processing: ["ready_for_delivery", "cancelled"],
+  processing: ["ready_for_delivery", "out_for_delivery", "cancelled"],
   ready_for_delivery: ["out_for_delivery"],
   out_for_delivery: ["delivered"],
   delivered: [],

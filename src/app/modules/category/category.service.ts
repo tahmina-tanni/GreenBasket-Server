@@ -4,10 +4,12 @@ import {
   containsInsensitive,
   definedOnly,
   isDuplicateKeyError,
+  paginationMeta,
   uniqueSlug,
 } from "../../utils/query";
 import { Product } from "../product/product.model";
 import { activeStoreIds } from "../store/store.service";
+import { releaseImages } from "../upload/upload.service";
 import { Category, ICategory } from "./category.model";
 import type {
   AdminListCategoriesQuery,
@@ -92,10 +94,21 @@ export const listCategoriesForAdmin = async (query: AdminListCategoriesQuery) =>
   if (query.search) filter.name = containsInsensitive(query.search);
 
   const [categories, counts] = await Promise.all([
-    Category.find(filter).sort({ name: 1 }).limit(500).lean(),
+    query.page
+      ? Category.find(filter)
+          .sort({ name: 1 })
+          .skip((query.page - 1) * query.limit)
+          .limit(query.limit)
+          .lean()
+      : Category.find(filter).sort({ name: 1 }).limit(500).lean(),
     productCounts(false),
   ]);
-  return categories.map((c) => toCategory(c, counts.get(String(c._id)) ?? 0));
+  return {
+    categories: categories.map((c) => toCategory(c, counts.get(String(c._id)) ?? 0)),
+    meta: query.page
+      ? paginationMeta(query.page, query.limit, await Category.countDocuments(filter))
+      : undefined,
+  };
 };
 
 export const getCategoryForAdmin = async (id: string) => {
@@ -123,9 +136,11 @@ export const updateCategory = async (id: string, input: UpdateCategoryInput) => 
     category.name = name;
     category.slug = await uniqueSlug(Category, name, { fallback: "category", excludeId: id });
   }
+  const previousImage = category.image;
   category.set(definedOnly(fields));
 
   await saveCategory(category);
+  if (previousImage !== category.image) await releaseImages([previousImage]);
   return getCategoryForAdmin(id);
 };
 
@@ -135,7 +150,7 @@ export const updateCategory = async (id: string, input: UpdateCategoryInput) => 
  * from the shop) or move the products first.
  */
 export const deleteCategory = async (id: string) => {
-  const category = await Category.findById(id).select("_id").lean();
+  const category = await Category.findById(id).select("_id image").lean();
   if (!category) throw AppError.notFound("Category not found");
 
   const inUse = await Product.countDocuments({ category: category._id });
@@ -148,4 +163,5 @@ export const deleteCategory = async (id: string) => {
   }
 
   await Category.deleteOne({ _id: category._id });
+  await releaseImages([category.image]);
 };

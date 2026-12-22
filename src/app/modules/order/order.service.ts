@@ -40,7 +40,7 @@ type ProductRef = {
   isActive: boolean;
 };
 
-type OrderLike = {
+export type OrderLike = {
   _id: Types.ObjectId;
   orderNumber: string;
   customer: Types.ObjectId;
@@ -96,7 +96,7 @@ const makeTransactionId = () => `GBTXN${Date.now()}${randomBytes(4).toString("he
 const isPopulatedStore = (value: Types.ObjectId | StoreRef): value is StoreRef =>
   typeof value === "object" && value !== null && "name" in value;
 
-const toOrder = (order: OrderLike) => ({
+export const toOrder = (order: OrderLike) => ({
   id: String(order._id),
   orderNumber: order.orderNumber,
   customer: String(order.customer),
@@ -470,21 +470,14 @@ export const getMyOrder = async (userId: string, orderId: string) => {
   };
 };
 
-export const cancelMyOrder = async (userId: string, orderId: string) => {
-  const order = await Order.findOne({ _id: orderId, customer: userId });
-  if (!order) throw AppError.notFound("Order not found");
-
-  if (order.orderStatus === "cancelled") {
-    const populated = await Order.findById(order._id)
-      .populate("store", "name slug city phone")
-      .lean();
-    const payment = await Payment.findOne({ order: order._id }).sort({ createdAt: -1 }).lean();
-    return {
-      order: toOrder(populated as unknown as OrderLike),
-      payment: payment ? shapePayment(payment as unknown as PaymentLike) : null,
-    };
-  }
-
+/**
+ * The one cancellation path for customers and store managers: allowed before delivery starts and
+ * only while unpaid. Returns reserved stock once and closes an open Stripe Checkout page.
+ */
+export const cancelOrder = async (
+  order: OrderDocument,
+  by: { note: string; changedBy?: string },
+): Promise<void> => {
   const allowed = ORDER_STATUS_TRANSITIONS[
     order.orderStatus as keyof typeof ORDER_STATUS_TRANSITIONS
   ] as readonly string[] | undefined;
@@ -508,7 +501,7 @@ export const cancelMyOrder = async (userId: string, orderId: string) => {
     {
       $set: { orderStatus: "cancelled", cancelledAt: now },
       $push: {
-        statusHistory: { status: "cancelled", changedAt: now, note: "Cancelled by customer" },
+        statusHistory: { status: "cancelled", changedAt: now, ...by },
       },
     },
     { returnDocument: "after" },
@@ -518,7 +511,7 @@ export const cancelMyOrder = async (userId: string, orderId: string) => {
     await releaseOrderStock(order._id);
     await Payment.updateMany(
       { order: order._id, status: "unpaid" },
-      { $set: { status: "cancelled", failureReason: "Cancelled by customer" } },
+      { $set: { status: "cancelled", failureReason: by.note } },
     );
     if (order.paymentMethod === "stripe") await expireStripeCheckoutSession(order._id);
   } else {
@@ -531,6 +524,24 @@ export const cancelMyOrder = async (userId: string, orderId: string) => {
       );
     }
   }
+};
+
+export const cancelMyOrder = async (userId: string, orderId: string) => {
+  const order = await Order.findOne({ _id: orderId, customer: userId });
+  if (!order) throw AppError.notFound("Order not found");
+
+  if (order.orderStatus === "cancelled") {
+    const populated = await Order.findById(order._id)
+      .populate("store", "name slug city phone")
+      .lean();
+    const payment = await Payment.findOne({ order: order._id }).sort({ createdAt: -1 }).lean();
+    return {
+      order: toOrder(populated as unknown as OrderLike),
+      payment: payment ? shapePayment(payment as unknown as PaymentLike) : null,
+    };
+  }
+
+  await cancelOrder(order, { note: "Cancelled by customer" });
 
   const populated = await Order.findById(order._id)
     .populate("store", "name slug city phone")

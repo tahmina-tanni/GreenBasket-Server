@@ -1,5 +1,7 @@
+import { Request } from "express";
 import { rateLimit } from "express-rate-limit";
 import { env } from "../../config";
+import { requireUser } from "./auth";
 
 const windowMs = env.API_RATE_LIMIT_WINDOW_MINUTES * 60 * 1000;
 
@@ -9,6 +11,8 @@ interface LimiterOptions {
   /** Do not count successful (status < 400) responses against the client. */
   skipSuccessfulRequests?: boolean;
   windowMs?: number;
+  /** Counts per signed-in user instead of per IP. Only for routes behind `authenticate`. */
+  perUser?: boolean;
 }
 
 export const buildRateLimiter = (options: LimiterOptions) =>
@@ -17,6 +21,7 @@ export const buildRateLimiter = (options: LimiterOptions) =>
     limit: options.limit,
     standardHeaders: "draft-8",
     legacyHeaders: false,
+    ...(options.perUser ? { keyGenerator: (req: Request) => `user:${requireUser(req).id}` } : {}),
     skipSuccessfulRequests: options.skipSuccessfulRequests ?? false,
     message: { success: false, message: options.message, code: "RATE_LIMITED" },
   });

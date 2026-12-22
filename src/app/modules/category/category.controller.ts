@@ -22,10 +22,10 @@ export const getCategory = async (req: Request, res: Response) => {
 };
 
 export const adminListCategories = async (req: Request, res: Response) => {
-  const categories = await categoryService.listCategoriesForAdmin(
+  const { categories, meta } = await categoryService.listCategoriesForAdmin(
     req.validated?.query as AdminListCategoriesQuery,
   );
-  sendResponse(res, { message: "Categories retrieved successfully", data: { categories } });
+  sendResponse(res, { message: "Categories retrieved successfully", data: { categories }, meta });
 };
 
 export const adminGetCategory = async (req: Request, res: Response) => {

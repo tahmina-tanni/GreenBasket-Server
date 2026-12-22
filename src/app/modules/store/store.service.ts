@@ -7,6 +7,7 @@ import {
   paginationMeta,
   uniqueSlug,
 } from "../../utils/query";
+import { assertStoreMayUse, releaseImages } from "../upload/upload.service";
 import { User } from "../user/user.model";
 import { IStore, Store } from "./store.model";
 import type {
@@ -89,6 +90,18 @@ const saveStore = async (store: InstanceType<typeof Store>) => {
   }
 };
 
+/** Applies and saves the given fields, then cleans up any logo or cover upload they replaced. */
+const applyStoreFields = async (
+  store: InstanceType<typeof Store>,
+  fields: Record<string, unknown>,
+) => {
+  const previous = [store.logo, store.coverImage];
+  store.set(definedOnly(fields));
+  await saveStore(store);
+  const current = [store.logo, store.coverImage];
+  await releaseImages(previous.filter((url) => url && !current.includes(url)));
+};
+
 const loadManaged = async (id: Types.ObjectId | string) => {
   const store = await Store.findById(id).populate("manager", "name email").lean();
   if (!store) throw AppError.notFound("Store not found");
@@ -125,9 +138,7 @@ export const updateStore = async (id: string, input: UpdateStoreInput) => {
   } else if (manager !== undefined) {
     store.manager = await resolveAssignableManager(manager, id);
   }
-  store.set(definedOnly(fields));
-
-  await saveStore(store);
+  await applyStoreFields(store, fields);
   return loadManaged(store._id);
 };
 
@@ -249,7 +260,12 @@ export const updateOwnStore = async (managerUserId: string, input: ManagerUpdate
   const own = await findActiveManagerStore(managerUserId);
   const store = await Store.findById(own._id);
   if (!store) throw AppError.notFound("Store not found");
-  store.set(definedOnly(input));
-  await saveStore(store);
+  assertStoreMayUse(input.logo === store.logo ? [] : [input.logo], String(store._id), "logo");
+  assertStoreMayUse(
+    input.coverImage === store.coverImage ? [] : [input.coverImage],
+    String(store._id),
+    "coverImage",
+  );
+  await applyStoreFields(store, input);
   return loadManaged(store._id);
 };

@@ -1,8 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { env } from "../src/config";
-import { Product } from "../src/app/models";
-import { ownedPublicId, releaseImages } from "../src/app/modules/upload/upload.service";
-import { asUser, catalogFixture, createProduct } from "./catalog-helpers";
+import { Category, Order, Product, Store } from "../src/app/models";
+import { ownedPublicId } from "../src/app/modules/upload/image.asset";
+import { releaseImages } from "../src/app/modules/upload/upload.service";
+import {
+  asUser,
+  catalogFixture,
+  createManagerWithStore,
+  createProduct,
+  productPayload,
+} from "./catalog-helpers";
 import { api, createUserAndLogin } from "./helpers";
 
 /**
@@ -26,6 +33,7 @@ vi.mock("cloudinary", () => ({
         callback: (error?: unknown, result?: Record<string, unknown>) => void,
       ) => {
         cloud.uploadStream(options);
+        const folder = String(options.folder);
         return {
           end: (buffer: Buffer) => {
             if (cloud.fail) {
@@ -33,8 +41,8 @@ vi.mock("cloudinary", () => ({
               return;
             }
             callback(undefined, {
-              secure_url: `https://res.cloudinary.com/test-cloud/image/upload/v1/greenbasket/products/img${buffer.length}.png`,
-              public_id: `greenbasket/products/img${buffer.length}`,
+              secure_url: `https://res.cloudinary.com/test-cloud/image/upload/v1/${folder}/img${buffer.length}.png`,
+              public_id: `${folder}/img${buffer.length}`,
               width: 800,
               height: 600,
               format: "png",
@@ -88,7 +96,7 @@ const owned = (name: string) =>
   `https://res.cloudinary.com/test-cloud/image/upload/v17/greenbasket/products/${name}.jpg`;
 
 describe("Image upload with Cloudinary configured (mocked SDK)", () => {
-  it("uploads a valid image for a Store Manager into the product folder", async () => {
+  it("uploads a valid image for a Store Manager into their store's folder", async () => {
     const { manager } = await catalogFixture();
     for (const [file, name, type] of [
       [png(), "a.png", "image/png"],
@@ -102,11 +110,14 @@ describe("Image upload with Cloudinary configured (mocked SDK)", () => {
       expect(res.status).toBe(201);
       expect(res.body.data.image).toMatchObject({
         url: expect.stringMatching(/^https:\/\/res\.cloudinary\.com\/test-cloud\//),
-        publicId: expect.stringMatching(/^greenbasket\/products\//),
+        publicId: expect.stringContaining(`greenbasket/stores/${manager.store.id}/`),
       });
     }
     expect(cloud.uploadStream).toHaveBeenCalledWith(
-      expect.objectContaining({ folder: "greenbasket/products", resource_type: "image" }),
+      expect.objectContaining({
+        folder: `greenbasket/stores/${manager.store.id}`,
+        resource_type: "image",
+      }),
     );
     // The secret never appears in a response.
     expect(cloud.config).toHaveBeenCalled();
@@ -179,7 +190,7 @@ describe("Image upload with Cloudinary configured (mocked SDK)", () => {
 });
 
 describe("Cloudinary image cleanup", () => {
-  it("only treats this server's own product-folder images as deletable", () => {
+  it("only treats images in this server's own folders as deletable", () => {
     expect(ownedPublicId(owned("apple"))).toBe("greenbasket/products/apple");
     expect(
       ownedPublicId(
@@ -243,5 +254,179 @@ describe("Cloudinary image cleanup", () => {
   it("skips cleanup for URLs it does not own", async () => {
     expect(await releaseImages(["https://images.example.com/a.jpg"])).toEqual([]);
     expect(cloud.destroy).not.toHaveBeenCalled();
+  });
+});
+
+const CLOUD = "https://res.cloudinary.com/test-cloud/image/upload/v17";
+const storeImage = (storeId: string, name: string) =>
+  `${CLOUD}/greenbasket/stores/${storeId}/${name}.jpg`;
+const platformImage = (name: string) => `${CLOUD}/greenbasket/platform/${name}.jpg`;
+const destroyed = () => cloud.destroy.mock.calls.map((call) => call[0] as string);
+
+const discard = (cookies: Record<string, string>, url: string) =>
+  api().post("/api/v1/uploads/discard").set(asUser(cookies)).send({ url });
+
+describe("Image ownership and stored public ids", () => {
+  it("uploads administrator images into the platform folder", async () => {
+    const { admin } = await catalogFixture();
+    const res = await api()
+      .post("/api/v1/uploads/image")
+      .set(asUser(admin.cookies))
+      .attach("image", png(), { filename: "a.png", contentType: "image/png" });
+    expect(res.status).toBe(201);
+    expect(res.body.data.image.publicId).toMatch(/^greenbasket\/platform\//);
+  });
+
+  it("saves the URL and public id of uploaded product images, derived on the server", async () => {
+    const { category, manager } = await catalogFixture();
+    const own = storeImage(manager.store.id, "apple");
+    const product = await createProduct(manager.cookies, category.id, {
+      images: [own, "https://images.example.com/external.jpg"],
+    });
+
+    const assetsOf = async () =>
+      (await Product.findById(product.id).lean())?.imageAssets.map((a) => ({ ...a }));
+    expect(await assetsOf()).toEqual([
+      { url: own, publicId: `greenbasket/stores/${manager.store.id}/apple` },
+    ]);
+
+    const replacement = storeImage(manager.store.id, "pear");
+    await api()
+      .patch(`/api/v1/manager/products/${product.id}`)
+      .set(asUser(manager.cookies))
+      .send({ images: [replacement] });
+    expect(await assetsOf()).toEqual([
+      { url: replacement, publicId: `greenbasket/stores/${manager.store.id}/pear` },
+    ]);
+
+    // A public id supplied by the client is rejected outright.
+    const forged = await api()
+      .post("/api/v1/manager/products")
+      .set(asUser(manager.cookies))
+      .send(productPayload(category.id, { imageAssets: [{ url: own, publicId: "x" }] }));
+    expect(forged.status).toBe(400);
+  });
+
+  it("refuses images uploaded by another store or by an administrator", async () => {
+    const { admin, category, manager } = await catalogFixture();
+    const rival = await createManagerWithStore(admin.cookies, { name: "Rival Store" });
+    const product = await createProduct(manager.cookies, category.id);
+    for (const url of [storeImage(rival.store.id, "theirs"), platformImage("banner")]) {
+      const created = await api()
+        .post("/api/v1/manager/products")
+        .set(asUser(manager.cookies))
+        .send(productPayload(category.id, { images: [url] }));
+      const updated = await api()
+        .patch(`/api/v1/manager/products/${product.id}`)
+        .set(asUser(manager.cookies))
+        .send({ images: [url] });
+      const logo = await api()
+        .patch("/api/v1/manager/store")
+        .set(asUser(manager.cookies))
+        .send({ logo: url });
+      expect([created.status, updated.status, logo.status]).toEqual([400, 400, 400]);
+    }
+    expect(cloud.destroy).not.toHaveBeenCalled();
+  });
+
+  it("stores and cleans up category and store images", async () => {
+    const { admin, category, manager } = await catalogFixture();
+    const patchCategory = (image: string | null) =>
+      api()
+        .patch(`/api/v1/admin/categories/${category.id}`)
+        .set(asUser(admin.cookies))
+        .send({ image });
+    const publicId = async () => (await Category.findById(category.id).lean())?.imagePublicId;
+
+    expect((await patchCategory(platformImage("one"))).status).toBe(200);
+    expect(await publicId()).toBe("greenbasket/platform/one");
+    expect((await patchCategory(null)).status).toBe(200);
+    expect(await publicId()).toBeFalsy();
+    expect(destroyed()).toEqual(["greenbasket/platform/one"]);
+
+    cloud.destroy.mockClear();
+    for (const name of ["logo1", "logo2"]) {
+      const res = await api()
+        .patch("/api/v1/manager/store")
+        .set(asUser(manager.cookies))
+        .send({ logo: storeImage(manager.store.id, name) });
+      expect(res.status).toBe(200);
+    }
+    const folder = `greenbasket/stores/${manager.store.id}`;
+    expect((await Store.findById(manager.store.id).lean())?.logoPublicId).toBe(`${folder}/logo2`);
+    expect(destroyed()).toEqual([`${folder}/logo1`]);
+  });
+
+  it("keeps images that past orders still show", async () => {
+    const { category, manager } = await catalogFixture();
+    const url = storeImage(manager.store.id, "ordered");
+    const product = await createProduct(manager.cookies, category.id, { images: [url] });
+    await Order.create({
+      customer: manager.user.id,
+      store: manager.store.id,
+      items: [
+        {
+          product: product.id,
+          name: "Organic Bananas",
+          image: url,
+          unit: "dozen",
+          unitQuantity: 1,
+          price: 120,
+          unitPrice: 120,
+          quantity: 1,
+          lineTotal: 120,
+        },
+      ],
+      deliveryInfo: { customerName: "Ann", contactNumber: "01700000000", address: "Dhaka" },
+      subtotal: 120,
+      total: 120,
+      paymentMethod: "cod",
+    });
+    const res = await api()
+      .delete(`/api/v1/manager/products/${product.id}`)
+      .set(asUser(manager.cookies));
+    expect(res.status).toBe(200);
+    expect(cloud.destroy).not.toHaveBeenCalled();
+  });
+});
+
+describe("Discarding unsaved uploads", () => {
+  it("deletes an unused image of the manager's own store only", async () => {
+    const { admin, manager } = await catalogFixture();
+    const rival = await createManagerWithStore(admin.cookies, { name: "Rival Store" });
+    const own = storeImage(manager.store.id, "draft");
+
+    expect((await discard(rival.cookies, own)).status).toBe(404);
+    expect((await discard(manager.cookies, platformImage("banner"))).status).toBe(404);
+    expect((await discard(manager.cookies, owned("legacy"))).status).toBe(404);
+    expect((await discard(manager.cookies, "https://images.example.com/a.jpg")).status).toBe(404);
+    expect(cloud.destroy).not.toHaveBeenCalled();
+
+    expect((await discard(manager.cookies, own)).status).toBe(200);
+    expect(destroyed()).toEqual([`greenbasket/stores/${manager.store.id}/draft`]);
+  });
+
+  it("refuses to delete an image that is in use, and reports provider failures", async () => {
+    const { admin, category, manager } = await catalogFixture();
+    const used = storeImage(manager.store.id, "used");
+    await createProduct(manager.cookies, category.id, { images: [used] });
+    const inUse = await discard(manager.cookies, used);
+    expect([inUse.status, inUse.body.code]).toEqual([409, "IMAGE_IN_USE"]);
+
+    cloud.destroy.mockRejectedValue(new Error("secret detail"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const failed = await discard(admin.cookies, platformImage("draft"));
+    spy.mockRestore();
+    expect(failed.status).toBe(502);
+    expect(JSON.stringify(failed.body)).not.toContain("secret detail");
+  });
+
+  it("requires an Admin or Store Manager", async () => {
+    const customer = await createUserAndLogin("customer");
+    expect((await discard(customer.cookies, platformImage("x"))).status).toBe(403);
+    const anonymous = await api()
+      .post("/api/v1/uploads/discard")
+      .send({ url: platformImage("x") });
+    expect(anonymous.status).toBe(401);
   });
 });

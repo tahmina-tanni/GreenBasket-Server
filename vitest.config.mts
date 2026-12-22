@@ -48,6 +48,10 @@ export default defineConfig({
       STRIPE_SECRET_KEY: "sk_test_only_0123456789abcdef",
       STRIPE_WEBHOOK_SECRET: "whsec_test_only_signing_secret",
       STRIPE_CURRENCY: "BDT",
+      // The assistant is "not configured" unless a test file opts in; Gemini is always mocked.
+      GEMINI_API_KEY: "",
+      GEMINI_MODEL: "gemini-test-model",
+      AI_RATE_LIMIT_MAX: "100000",
     },
   },
 });

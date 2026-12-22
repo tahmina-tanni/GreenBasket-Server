@@ -4,8 +4,16 @@ import { sendResponse } from "../../utils/sendResponse";
 import { Store } from "../store/store.model";
 import { adminStoreRouter, managerStoreRouter } from "../store/store.route";
 import { adminCategoryRouter } from "../category/category.route";
-import { managerProductRouter } from "../product/product.route";
+import { adminProductRouter, managerProductRouter } from "../product/product.route";
+import {
+  adminAnalyticsRouter,
+  customerAnalyticsRouter,
+  managerAnalyticsRouter,
+} from "../analytics/analytics.route";
+import { customerAssistantRouter } from "../assistant/assistant.route";
+import { adminManagerRouter } from "../user/manager.route";
 import { customerCartRouter } from "../cart/cart.route";
+import { managerOrderRouter } from "../order/order.manager.route";
 import { customerOrderRouter } from "../order/order.route";
 import { customerPaymentRouter } from "../payment/payment.route";
 
@@ -24,6 +32,9 @@ adminRouter.get("/", (req: Request, res: Response) => {
 });
 adminRouter.use("/stores", adminStoreRouter);
 adminRouter.use("/categories", adminCategoryRouter);
+adminRouter.use("/products", adminProductRouter);
+adminRouter.use("/managers", adminManagerRouter);
+adminRouter.use("/", adminAnalyticsRouter);
 
 export const managerRouter = Router();
 managerRouter.use(authenticate, authorize("manager"));
@@ -50,6 +61,8 @@ managerRouter.get("/", async (req: Request, res: Response) => {
 });
 managerRouter.use("/store", managerStoreRouter);
 managerRouter.use("/products", managerProductRouter);
+managerRouter.use("/orders", managerOrderRouter);
+managerRouter.use("/", managerAnalyticsRouter);
 
 export const customerRouter = Router();
 customerRouter.use(authenticate, authorize("customer"));
@@ -62,3 +75,5 @@ customerRouter.get("/", (req: Request, res: Response) => {
 customerRouter.use("/cart", customerCartRouter);
 customerRouter.use("/orders", customerOrderRouter);
 customerRouter.use("/payments", customerPaymentRouter);
+customerRouter.use("/assistant", customerAssistantRouter);
+customerRouter.use("/", customerAnalyticsRouter);

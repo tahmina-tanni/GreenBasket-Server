@@ -1,11 +1,14 @@
 import { HydratedDocument, Schema, model } from "mongoose";
 import { slugify } from "../../utils/slugify";
+import { toPublicId } from "../upload/image.asset";
 
 export interface ICategory {
   name: string;
   slug: string;
   description?: string;
   image?: string;
+  /** Cloudinary public id of `image` when it was uploaded here. Never client input. */
+  imagePublicId?: string;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -19,6 +22,7 @@ const categorySchema = new Schema<ICategory>(
     slug: { type: String, required: true, trim: true, lowercase: true, maxlength: 80 },
     description: { type: String, trim: true, maxlength: 500 },
     image: { type: String, trim: true, maxlength: 2048 },
+    imagePublicId: { type: String, maxlength: 300 },
     isActive: { type: Boolean, required: true, default: true },
   },
   { timestamps: true },
@@ -33,6 +37,7 @@ categorySchema.pre("validate", function () {
   if (!this.slug && this.name) {
     this.slug = slugify(this.name);
   }
+  if (this.isModified("image")) this.imagePublicId = toPublicId(this.image);
 });
 
 export const Category = model<ICategory>("Category", categorySchema);

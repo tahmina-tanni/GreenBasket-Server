@@ -1,9 +1,11 @@
 import { NextFunction, Request, Response, Router } from "express";
 import multer from "multer";
+import { z } from "zod";
 import { env } from "../../../config";
 import { AppError } from "../../errors/AppError";
 import { authenticate, authorize } from "../../middlewares/auth";
 import { buildRateLimiter } from "../../middlewares/rateLimiter";
+import { validateRequest } from "../../middlewares/validateRequest";
 import * as uploadController from "./upload.controller";
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_BYTES, isCloudinaryConfigured } from "./upload.service";
 
@@ -69,4 +71,19 @@ uploadRouter.post(
   requireCloudinary,
   parseSingleImage,
   uploadController.uploadImage,
+);
+
+const discardImageSchema = z
+  .object({ url: z.url({ protocol: /^https$/, message: "Must be a valid https URL" }).max(2048) })
+  .strict();
+
+/** Removes an upload that was never saved to a product, category or store. */
+uploadRouter.post(
+  "/discard",
+  authenticate,
+  authorize("admin", "manager"),
+  uploadRateLimiter,
+  requireCloudinary,
+  validateRequest({ body: discardImageSchema }),
+  uploadController.discardUploadedImage,
 );

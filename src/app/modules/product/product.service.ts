@@ -4,7 +4,7 @@ import { containsInsensitive, definedOnly, paginationMeta, uniqueSlug } from "..
 import { Category } from "../category/category.model";
 import { activeCategoryIds, resolveCategoryId } from "../category/category.service";
 import { activeStoreIds, findActiveManagerStore, findManagerStore } from "../store/store.service";
-import { releaseImages } from "../upload/upload.service";
+import { assertStoreMayUse, releaseImages } from "../upload/upload.service";
 import { IProduct, Product, getAvailability } from "./product.model";
 import type {
   CreateProductInput,
@@ -77,7 +77,12 @@ const toProduct = (product: LeanProduct, view: "public" | "manager" = "public") 
     createdAt: product.createdAt,
     updatedAt: product.updatedAt,
     ...(view === "manager"
-      ? { isActive: product.isActive, lowStockThreshold: product.lowStockThreshold }
+      ? {
+          isActive: product.isActive,
+          lowStockThreshold: product.lowStockThreshold,
+          /** Shoppers see a product only while its store and category are active too. */
+          isVisible: product.isActive && store?.status === "active" && category?.isActive === true,
+        }
       : {}),
   };
 };
@@ -218,6 +223,23 @@ export const getPublicProduct = async (id: string) => {
   return toProduct(product);
 };
 
+/** Publicly visible products among `ids`, in the given order, with current price and stock. */
+export const getPublicProductsByIds = async (ids: string[]) => {
+  if (ids.length === 0) return [];
+  const filter = await buildFilter({} as ProductListQuery, { publicOnly: true });
+  const products = await Product.find({ ...filter, _id: { $in: ids } })
+    .populate(populate)
+    .lean();
+  const byId = new Map(products.map((p) => [String(p._id), toProduct(p)]));
+  return ids.flatMap((id) => byId.get(id) ?? []);
+};
+
+// ---------------------------------------------------------------- admin
+
+/** Every store's products, including hidden ones. */
+export const listProductsForAdmin = async (query: ProductListQuery) =>
+  runList(await buildFilter(query, { publicOnly: false }), query, "manager");
+
 // ---------------------------------------------------------------- manager
 
 const requireActiveCategory = async (categoryId: string) => {
@@ -262,6 +284,7 @@ export const getManagerProduct = async (managerUserId: string, productId: string
 export const createProduct = async (managerUserId: string, input: CreateProductInput) => {
   const store = await findActiveManagerStore(managerUserId);
   await requireActiveCategory(input.category);
+  assertStoreMayUse(input.images, String(store._id), "images");
 
   const product = new Product({
     ...input,
@@ -305,6 +328,11 @@ export const updateProduct = async (
   }
 
   const previousImages = [...product.images];
+  assertStoreMayUse(
+    (fields.images ?? []).filter((url) => !previousImages.includes(url)),
+    String(store._id),
+    "images",
+  );
   product.set(definedOnly(fields));
 
   // Checked on the merged values, e.g. a new price below the existing discount.

@@ -3,6 +3,7 @@ import { validateRequest } from "../../middlewares/validateRequest";
 import { idParamSchema } from "../../utils/query";
 import * as productController from "./product.controller";
 import {
+  adminProductsQuerySchema,
   createProductSchema,
   highlightQuerySchema,
   listProductsQuerySchema,
@@ -28,6 +29,14 @@ productRouter.get(
   productController.listOfferProducts,
 );
 productRouter.get("/:id", validateRequest({ params: idParamSchema }), productController.getProduct);
+
+/** Mounted at /api/v1/admin/products: read-only overview of every store's products. */
+export const adminProductRouter = Router();
+adminProductRouter.get(
+  "/",
+  validateRequest({ query: adminProductsQuerySchema }),
+  productController.adminListProducts,
+);
 
 /**
  * Mounted at /api/v1/manager/products; the manager router already requires a Store Manager

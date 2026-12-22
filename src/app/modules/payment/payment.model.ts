@@ -28,6 +28,8 @@ export interface IPayment {
   cardType?: string;
   failureReason?: string;
   paidAt?: Date;
+  /** COD only: the store manager who confirmed that the cash was received. */
+  collectedBy?: Types.ObjectId;
   /** Only set when a payment arrived for an order that was already cancelled. */
   refundStatus?: RefundStatus;
   refundId?: string;
@@ -53,6 +55,7 @@ const paymentSchema = new Schema<IPayment>(
     cardType: { type: String, trim: true, maxlength: 60 },
     failureReason: { type: String, trim: true, maxlength: 300 },
     paidAt: { type: Date },
+    collectedBy: { type: Schema.Types.ObjectId, ref: "User" },
     refundStatus: { type: String, enum: REFUND_STATUSES },
     refundId: { type: String, trim: true, maxlength: 100 },
   },

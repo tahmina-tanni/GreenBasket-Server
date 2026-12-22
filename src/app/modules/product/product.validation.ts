@@ -173,6 +173,12 @@ export const managerProductsQuerySchema = z
   .strict()
   .refine(priceRangeIsValid, priceRangeMessage);
 
+/** For the administrator's read-only overview of every store's products. */
+export const adminProductsQuerySchema = z
+  .object({ ...filterFields, isActive: booleanQuery, store: objectIdSchema.optional() })
+  .strict()
+  .refine(priceRangeIsValid, priceRangeMessage);
+
 /** Home-page rails: /products/featured and /products/offers. */
 export const highlightQuerySchema = z
   .object({ limit: z.coerce.number().int().min(1).max(24).default(8) })

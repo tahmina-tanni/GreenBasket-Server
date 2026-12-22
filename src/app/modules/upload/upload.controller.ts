@@ -3,14 +3,19 @@ import { AppError } from "../../errors/AppError";
 import { requireUser } from "../../middlewares/auth";
 import { sendResponse } from "../../utils/sendResponse";
 import { findActiveManagerStore } from "../store/store.service";
-import { detectImageType, uploadProductImage } from "./upload.service";
+import { PLATFORM_FOLDER, storeFolder } from "./image.asset";
+import { detectImageType, discardImage, uploadImageBuffer } from "./upload.service";
+
+/** The caller's own store id, or null for administrators. Never taken from the request. */
+const callerStoreId = async (req: Request): Promise<string | null> => {
+  const user = requireUser(req);
+  if (user.role !== "manager") return null;
+  return String((await findActiveManagerStore(user.id))._id);
+};
 
 export const uploadImage = async (req: Request, res: Response) => {
-  const user = requireUser(req);
-  // Managers upload product photos for their own store, so they need an active store.
-  if (user.role === "manager") {
-    await findActiveManagerStore(user.id);
-  }
+  // Managers upload photos for their own store, so they need an active store.
+  const storeId = await callerStoreId(req);
 
   const file = req.file;
   if (!file || file.size === 0) {
@@ -27,6 +32,15 @@ export const uploadImage = async (req: Request, res: Response) => {
     ]);
   }
 
-  const image = await uploadProductImage(file.buffer);
+  const image = await uploadImageBuffer(
+    file.buffer,
+    storeId ? storeFolder(storeId) : PLATFORM_FOLDER,
+  );
   sendResponse(res, { statusCode: 201, message: "Image uploaded successfully", data: { image } });
+};
+
+export const discardUploadedImage = async (req: Request, res: Response) => {
+  const { url } = req.body as { url: string };
+  await discardImage(url, await callerStoreId(req));
+  sendResponse(res, { message: "Image deleted successfully" });
 };

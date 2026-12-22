@@ -1,5 +1,6 @@
 import { HydratedDocument, Schema, Types, model } from "mongoose";
 import { slugify } from "../../utils/slugify";
+import { ImageAsset, toImageAssets } from "../upload/image.asset";
 
 export const PRODUCT_UNITS = ["kg", "g", "litre", "ml", "piece", "pack", "dozen", "bunch"] as const;
 export type ProductUnit = (typeof PRODUCT_UNITS)[number];
@@ -16,6 +17,8 @@ export interface IProduct {
   slug: string;
   description: string;
   images: string[];
+  /** URL + Cloudinary public id of every uploaded image in `images`. Never client input. */
+  imageAssets: ImageAsset[];
   /** Selling unit, e.g. unit "g" with unitQuantity 500 means "500 g". */
   unit: ProductUnit;
   unitQuantity: number;
@@ -64,6 +67,16 @@ const productSchema = new Schema<IProduct>(
         validator: (value: string[]) => value.length >= 1 && value.length <= MAX_PRODUCT_IMAGES,
         message: `A product needs between 1 and ${MAX_PRODUCT_IMAGES} images`,
       },
+    },
+    imageAssets: {
+      type: [
+        {
+          _id: false,
+          url: { type: String, required: true, maxlength: 2048 },
+          publicId: { type: String, required: true, maxlength: 300 },
+        },
+      ],
+      default: [],
     },
     unit: { type: String, enum: PRODUCT_UNITS, required: true },
     unitQuantity: { type: Number, required: true, min: 0.01, default: 1 },
@@ -126,6 +139,9 @@ productSchema.index(
 productSchema.pre("validate", function () {
   if (!this.slug && this.name) {
     this.slug = slugify(this.name);
+  }
+  if (this.isModified("images")) {
+    this.imageAssets = toImageAssets(this.images);
   }
   if (typeof this.price === "number") {
     const sale = this.discountPrice;

@@ -1,10 +1,14 @@
 import { v2 as cloudinary } from "cloudinary";
 import { env } from "../../../config";
 import { AppError } from "../../errors/AppError";
+import { Category } from "../category/category.model";
+import { Order } from "../order/order.model";
 import { Product } from "../product/product.model";
+import { Store } from "../store/store.model";
+import { imageOwner, ownedPublicId } from "./image.asset";
 
-export const PRODUCT_IMAGE_FOLDER = "greenbasket/products";
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const UPLOAD_TIMEOUT_MS = 60_000;
 
 export const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/avif"] as const;
 export type AllowedImageType = (typeof ALLOWED_IMAGE_TYPES)[number];
@@ -64,16 +68,18 @@ export interface UploadedImage {
   bytes: number;
 }
 
-export const uploadProductImage = (buffer: Buffer): Promise<UploadedImage> => {
+/** Uploads a validated image. `folder` always comes from the server (see image.asset.ts). */
+export const uploadImageBuffer = (buffer: Buffer, folder: string): Promise<UploadedImage> => {
   ensureConfigured();
 
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
       {
-        folder: PRODUCT_IMAGE_FOLDER,
+        folder,
         resource_type: "image",
         unique_filename: true,
         overwrite: false,
+        timeout: UPLOAD_TIMEOUT_MS,
         allowed_formats: ["jpg", "png", "webp", "avif"],
         // Stored at most 1200px on the long side; delivered in the best format for the browser.
         transformation: [{ width: 1200, height: 1200, crop: "limit" }],
@@ -100,55 +106,93 @@ export const uploadProductImage = (buffer: Buffer): Promise<UploadedImage> => {
 };
 
 /**
- * The Cloudinary public id of an image this server uploaded, or null for any other URL
- * (other accounts, other folders, other hosts), which must never be deleted.
+ * A store's records may reference its own uploads, older uploads and external https images,
+ * but never an image uploaded by another store or by an administrator.
  */
-export const ownedPublicId = (url: string): string | null => {
-  const cloud = env.CLOUDINARY_CLOUD_NAME;
-  if (!cloud) return null;
-  const prefix = `https://res.cloudinary.com/${cloud}/image/upload/`;
-  if (!url.startsWith(prefix)) return null;
+export const assertStoreMayUse = (
+  urls: (string | null | undefined)[],
+  storeId: string,
+  path: string,
+) => {
+  const foreign = urls.some((url) => {
+    const owner = url ? imageOwner(url) : null;
+    return owner?.kind === "platform" || (owner?.kind === "store" && owner.storeId !== storeId);
+  });
+  if (foreign) {
+    throw AppError.badRequest("This image belongs to another store. Upload your own image.", [
+      { path, message: "Image belongs to another store" },
+    ]);
+  }
+};
 
-  const path = url
-    .slice(prefix.length)
-    .split(/[?#]/)[0]
-    .replace(/^v\d+\//, "");
-  if (!path.startsWith(`${PRODUCT_IMAGE_FOLDER}/`)) return null;
-  const publicId = path.replace(/\.[a-z0-9]+$/i, "");
-  return /^[A-Za-z0-9_\-/]+$/.test(publicId) ? publicId : null;
+/** Which of these URLs are still shown somewhere: products, categories, stores, past orders. */
+const urlsInUse = async (urls: string[]): Promise<Set<string>> => {
+  const among = { $in: urls };
+  const used = await Promise.all([
+    Product.find({ images: among }).distinct("images"),
+    Category.find({ image: among }).distinct("image"),
+    Store.find({ logo: among }).distinct("logo"),
+    Store.find({ coverImage: among }).distinct("coverImage"),
+    // Orders keep a snapshot of the product image, so order history must not lose it.
+    Order.find({ "items.image": among }).distinct("items.image"),
+  ]);
+  return new Set(used.flat().map(String));
+};
+
+const destroyImages = async (publicIds: string[]) => {
+  ensureConfigured();
+  const results = await Promise.allSettled(
+    publicIds.map((id) => cloudinary.uploader.destroy(id, { resource_type: "image" })),
+  );
+  return results.filter((result) => result.status === "rejected").length;
 };
 
 /**
- * Best-effort cleanup after a product's images are replaced or the product is deleted.
- * Only images uploaded by this server are deleted, and only when no other product still
- * uses them. Failures are logged and never fail the request that already succeeded.
+ * Best-effort cleanup after an image is replaced or its record is deleted. Only images
+ * uploaded by this server are deleted, and only when nothing else still uses them.
+ * Failures are logged and never fail the request that already succeeded.
  */
-export const releaseImages = async (urls: string[]): Promise<string[]> => {
-  if (urls.length === 0 || !isCloudinaryConfigured()) return [];
+export const releaseImages = async (urls: (string | null | undefined)[]): Promise<string[]> => {
+  if (!isCloudinaryConfigured()) return [];
 
-  const candidates = [...new Set(urls)]
-    .map((url) => ({ url, publicId: ownedPublicId(url) }))
-    .filter((c): c is { url: string; publicId: string } => c.publicId !== null);
+  const candidates = [...new Set(urls)].flatMap((url) => {
+    const publicId = url ? ownedPublicId(url) : null;
+    return url && publicId ? [{ url, publicId }] : [];
+  });
   if (candidates.length === 0) return [];
 
-  const stillUsed = new Set(
-    (await Product.find({ images: { $in: candidates.map((c) => c.url) } }).distinct("images")).map(
-      String,
-    ),
-  );
-  const deletable = candidates.filter((c) => !stillUsed.has(c.url));
-  if (deletable.length === 0) return [];
-
   try {
-    ensureConfigured();
-    const results = await Promise.allSettled(
-      deletable.map((c) => cloudinary.uploader.destroy(c.publicId, { resource_type: "image" })),
-    );
-    const failed = results.filter((r) => r.status === "rejected").length;
-    if (failed > 0)
+    const used = await urlsInUse(candidates.map((c) => c.url));
+    const deletable = candidates.filter((c) => !used.has(c.url)).map((c) => c.publicId);
+    if (deletable.length === 0) return [];
+    const failed = await destroyImages(deletable);
+    if (failed > 0) {
       console.error(`[upload] ${failed} image(s) could not be deleted from Cloudinary`);
+    }
+    return deletable;
   } catch {
-    console.error("[upload] Image cleanup skipped: Cloudinary is unavailable");
+    console.error("[upload] Image cleanup skipped: the cleanup could not be completed");
+    return [];
   }
-  return deletable.map((c) => c.publicId);
+};
+
+/**
+ * Deletes an image that was uploaded but not saved anywhere (the form was cancelled or the
+ * picture was swapped before saving). A manager may only discard their own store's uploads.
+ */
+export const discardImage = async (url: string, storeId: string | null): Promise<void> => {
+  const publicId = ownedPublicId(url);
+  const owner = imageOwner(url);
+  const allowed =
+    publicId !== null &&
+    (storeId === null || (owner?.kind === "store" && owner.storeId === storeId));
+  if (!allowed) throw AppError.notFound("Image not found");
+
+  if ((await urlsInUse([url])).size > 0) {
+    throw new AppError(409, "This image is still in use and was not deleted.", "IMAGE_IN_USE");
+  }
+  if ((await destroyImages([publicId])) > 0) {
+    console.error("[upload] A discarded image could not be deleted from Cloudinary");
+    throw new AppError(502, "The image could not be deleted. Please try again.", "DELETE_FAILED");
+  }
 };

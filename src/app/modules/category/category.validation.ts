@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   booleanQuery,
+  paginationQuery,
   clearableHttpsUrl,
   clearableText,
   optionalHttpsUrl,
@@ -34,6 +35,9 @@ export const adminListCategoriesQuerySchema = z
   .object({
     search: z.string().trim().max(60).optional(),
     isActive: booleanQuery,
+    /** Without `page` every category is returned (used by selection lists). */
+    page: paginationQuery.page.removeDefault().optional(),
+    limit: paginationQuery.limit,
   })
   .strict();
 
