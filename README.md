@@ -8,8 +8,10 @@ REST API for GreenBasket: customers order groceries from local stores, store man
 store's products and orders, and administrators oversee the platform.
 
 **Current status:** authentication, roles, the catalog, cart, checkout, orders, Stripe Test Mode and
-Cash on Delivery, image uploads, the AI Grocery Assistant, the admin / store-manager dashboards and
-order management by store managers are implemented.
+Cash on Delivery, Cloudinary image uploads, the AI Grocery Assistant, the admin / store-manager
+dashboards and order management by store managers are implemented. Google sign-in and
+password-reset email delivery are implemented in code but require production
+credentials/configuration. See [Current production limitations](#current-production-limitations).
 
 ## Tech Stack
 
@@ -43,10 +45,13 @@ tests/                 Vitest + Supertest against an in-memory MongoDB
   are recalculated at checkout, and stock is reserved with conditional updates so two buyers cannot
   take the last unit.
 
-## Key Features (Phase 2)
+## Authentication, roles and security
 
 - **Auth:** register, login, logout, logout from all devices, refresh-token rotation, change
-  password, password reset by email, Google sign-in.
+  password, password reset flow and Google sign-in. Google sign-in is optional: it requires
+  configured OAuth credentials and is not enabled in the current production environment.
+- **Password reset email:** the reset endpoint is present, but email delivery requires SMTP
+  configuration. Without SMTP settings, the API reports that email delivery is unavailable.
 - **Sessions:** tokens live in `httpOnly` cookies. Each login creates a database-backed session.
   Refresh tokens are stored only as SHA-256 hashes and rotate on every refresh. Reusing an old refresh
   token revokes all of the user's sessions. Logout ends the session immediately, even if the
@@ -60,7 +65,7 @@ tests/                 Vitest + Supertest against an in-memory MongoDB
   body size limits, `Cache-Control: no-store` on private routes, bcrypt password hashing,
   timing-safe login, and no secrets or request bodies in logs.
 
-## Key Features (Phase 3: catalog)
+## Stores, categories and product catalog
 
 - **Stores:** admins create stores, assign/unassign an active Store Manager (one store per
   manager) and activate or deactivate stores. A manager can only read and edit the
@@ -93,6 +98,8 @@ tests/                 Vitest + Supertest against an in-memory MongoDB
   product, category, store or past order still shows it. `POST /uploads/discard` removes an upload
   that was never saved.
 - Without the three `CLOUDINARY_*` variables uploads answer `503 UPLOADS_NOT_CONFIGURED`.
+- In production, uploaded images are stored in Cloudinary and served from its secure URLs. A
+  direct public image URL can still be entered instead of uploading a file.
 
 ## AI Grocery Assistant (Gemini)
 
@@ -150,8 +157,11 @@ ASSISTANT_UNAVAILABLE` for a rejected key or retired model, `429`, `502` and `50
 
 ## Payments (COD, SSLCommerz, Stripe Test Mode)
 
-Cash on Delivery and SSLCommerz keep their existing behavior. Stripe is an additional online
-option for local testing when SSLCommerz credentials are unavailable.
+Cash on Delivery is enabled in the current production environment. Stripe is enabled in Test
+Mode for testing online checkout; it is not configured for live customer payments. SSLCommerz
+integration code is present, but the gateway is currently disabled in production because its
+credentials/configuration are unavailable. The checkout displays only payment methods that are
+currently configured and available.
 
 - Checkout creates an unpaid `Order` and `Payment` from the authoritative cart. Product prices,
   discount, delivery charge, and total are always recalculated on the server; no client price is
@@ -257,13 +267,16 @@ check and a reviewer can see whether MongoDB is connected.
 3. Set the environment variables listed below on the host, with `NODE_ENV=production`,
    `COOKIE_SECURE=true`, `TRUST_PROXY=1` and the deployed client URL in `CLIENT_URL`. The client
    forwards `/api/v1` through its own origin, so the auth cookies are first-party and
-   `COOKIE_SAME_SITE=lax` works.
+   `COOKIE_SAME_SITE=lax` works. Set `VISITOR_IP_SECRET` to a random value of at least 32
+   characters (stored as a sensitive variable) and give the client deployment the **same** value,
+   so per-visitor rate limits work behind the client's proxy (see [Rate limits](#rate-limits)).
 4. Run `npm run seed:admin` once with the production `ADMIN_*` values, then `npm run db:sync-indexes`.
    Do not run `seed:demo` in production (it refuses to).
 5. Check `/api/v1/health` after each deploy (`data.db` must be `connected`). On a long-lived host,
    set it as the health check path. On serverless hosts the in-memory rate limits count per instance.
-6. Integrations: add `GEMINI_API_KEY`, the three `CLOUDINARY_*` values and `GOOGLE_CLIENT_ID`. For Google
-   sign-in, add the client's production URL to the OAuth client's authorised JavaScript origins. For
+6. Integrations: add `GEMINI_API_KEY` and the three `CLOUDINARY_*` values. Google sign-in is
+   optional: to enable it, set `GOOGLE_CLIENT_ID` (and the client's `NEXT_PUBLIC_GOOGLE_CLIENT_ID`)
+   and add the client's production URL to the OAuth client's authorised JavaScript origins. For
    Stripe, add a test-mode webhook endpoint `https://<api-host>/api/v1/payments/stripe/webhook` and
    copy its signing secret into `STRIPE_WEBHOOK_SECRET`. Live keys are rejected by design.
 
@@ -309,7 +322,7 @@ All responses use `{ success, message, data?, meta? }`. Errors use
 | GET    | `/api/v1/manager`                 | Store Manager  | Manager route group (assigned store)       |
 | GET    | `/api/v1/customer`                | Customer       | Customer route group (access scope)        |
 
-### Catalog (Phase 3)
+### Catalog
 
 Public catalog responses are cacheable for 30 seconds; everything else is `no-store`.
 
@@ -386,8 +399,10 @@ cart per user, order number and payment transaction ID. Sessions expire automati
   `PASSWORD_RESET_EXPIRES_MINUTES`
 - Rate limits: `API_RATE_LIMIT_WINDOW_MINUTES`, `API_RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_MAX`
 - Admin seed: `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`
-- Google OAuth: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
-- Email: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`
+- Google OAuth (optional; required only to enable Google sign-in): `GOOGLE_CLIENT_ID`,
+  `GOOGLE_CLIENT_SECRET`
+- Email (required for password-reset email delivery): `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`,
+  `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`
 - Cloudinary: `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`
   (uploads return 503 until all three are set)
 - Demo seed (optional, local only): `DEMO_MANAGER_PASSWORD`
@@ -404,6 +419,15 @@ Runtime: `express`, `mongoose`, `zod`, `jsonwebtoken`, `bcryptjs`, `google-auth-
 `cloudinary`, `multer`, `stripe`.
 Development: `typescript`, `tsx`, `eslint`, `typescript-eslint`, `prettier`, `vitest`,
 `supertest`, `mongodb-memory-server`, `@types/multer`.
+
+## Current production limitations
+
+- **Google sign-in:** optional. Implemented in the application, but unavailable until production
+  OAuth credentials are configured.
+- **Password-reset email:** the reset flow is present, but sending reset emails requires SMTP
+  credentials, which are not configured in the current environment.
+- **Payments:** Cash on Delivery is enabled. Stripe is in Test Mode only and must not be used for
+  real payments. SSLCommerz is currently disabled in production.
 
 ## Repository
 
